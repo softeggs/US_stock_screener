@@ -1,0 +1,178 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html { color-scheme: dark; }
+  body {
+    @apply min-w-[320px] bg-base text-sm text-slate-200 tabular-nums antialiased;
+    background-image: radial-gradient(circle at 12% 0%, rgba(56, 189, 248, 0.06), transparent 42%);
+  }
+  input:not([type='checkbox']), select, textarea {
+    @apply rounded-md border border-slate-700/90 bg-base/90 px-2.5 py-1.5 text-sm text-slate-100 outline-none transition-colors focus:border-sky-400;
+  }
+  :focus-visible { @apply outline outline-2 outline-offset-2 outline-sky-400; }
+  button:disabled { @apply cursor-not-allowed opacity-45; }
+}
+
+@layer components {
+  /* 顶栏 */
+  .terminal-header {
+    @apply sticky top-0 z-20 flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-edge/90 bg-base/95 px-4 py-2.5 backdrop-blur-md;
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.03);
+  }
+  .terminal-mark {
+    @apply rounded-lg border border-sky-400/25 bg-sky-400/15 p-1.5 text-sky-300 shadow-inner;
+  }
+  .connection-status {
+    @apply inline-flex items-center gap-1.5 rounded-full border border-edge bg-panel/80 px-2.5 py-0.5 text-[11px] text-slate-300;
+  }
+
+  /* 通用面板与按钮 */
+  .panel {
+    @apply rounded-xl border border-edge/90 bg-panel/95;
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.025) inset, 0 8px 24px -16px rgba(0, 0, 0, 0.65);
+  }
+  .panel-title {
+    @apply flex min-h-10 items-center gap-2 border-b border-edge/80 bg-slate-900/35 px-3.5 py-2 text-[13px] font-semibold tracking-wide text-slate-100;
+  }
+  .panel-title > svg { @apply text-sky-300; }
+  .button, .primary, .hsbc {
+    @apply inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-slate-700/90 bg-slate-800/90 px-2.5 py-1.5 text-xs font-medium text-slate-100 transition-colors hover:border-slate-600 hover:bg-slate-700/90 disabled:hover:bg-slate-800/90;
+  }
+  .primary {
+    @apply border-sky-500/50 bg-sky-500/20 text-sky-100 hover:border-sky-400/70 hover:bg-sky-500/30;
+  }
+  .hsbc {
+    @apply border-rose-500/80 bg-rose-700 font-semibold text-white shadow-sm hover:bg-rose-600;
+  }
+  .chip {
+    @apply rounded-md border border-slate-700/80 bg-base/60 px-2.5 py-1 text-xs font-medium text-slate-300 transition-colors hover:border-slate-600 hover:bg-slate-800 hover:text-slate-100;
+  }
+  .chip.active {
+    @apply border-sky-400/70 bg-sky-400/20 text-sky-200 shadow-sm;
+  }
+  .icon {
+    @apply inline-grid shrink-0 place-items-center rounded-md p-1 text-slate-400 transition-colors hover:bg-slate-700/70 hover:text-slate-100;
+  }
+  .muted { @apply text-xs leading-relaxed text-slate-400; }
+  .field { @apply grid min-w-0 gap-1 text-xs text-slate-300; }
+  .field > * { @apply w-full min-w-0; }
+  .source {
+    @apply inline-flex items-center whitespace-nowrap rounded-md border border-slate-700 bg-slate-800/90 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-slate-300;
+  }
+  .source-live { @apply border-emerald-400/30 bg-emerald-400/10 text-emerald-200; }
+  .source-mock { @apply border-amber-400/40 bg-amber-400/15 text-amber-200; }
+
+  /* 自选股列表 */
+  .watch-list {
+    @apply divide-y divide-edge/80 border-t border-edge/80;
+  }
+  .watch-row {
+    @apply flex items-center gap-1 border-l-2 border-transparent pr-1.5 transition-colors hover:bg-slate-800/55;
+  }
+  .watch-row[data-selected='true'] {
+    @apply border-sky-400 bg-sky-400/10;
+  }
+  .watch-select {
+    @apply flex min-w-0 flex-1 items-center justify-between gap-2 px-2.5 py-2.5 text-left;
+  }
+  .watch-remove {
+    @apply opacity-60 hover:opacity-100;
+  }
+
+  /* 涨跌胶囊 */
+  .change-pill {
+    @apply inline-flex items-center rounded px-1.5 py-0.5 text-[11px] font-medium leading-tight;
+  }
+  .change-pill.rise {
+    background: color-mix(in srgb, var(--rise) 14%, transparent);
+  }
+  .change-pill.fall {
+    background: color-mix(in srgb, var(--fall) 14%, transparent);
+  }
+
+  /* 行情摘要区 */
+  .snapshot-hero {
+    @apply flex flex-wrap items-center gap-3 px-3.5 py-3;
+  }
+  .quote-metrics {
+    @apply grid grid-cols-3 gap-x-3 gap-y-2.5 border-t border-edge/80 px-3.5 py-3 md:grid-cols-5;
+  }
+  .quote-metrics > div {
+    @apply min-w-0 space-y-0.5;
+  }
+
+  /* K 线图工具栏、读数条与主副图容器 */
+  .chart-panel {
+    @apply flex flex-col;
+  }
+  .chart-toolbar {
+    @apply flex flex-wrap items-center gap-2 border-b border-edge/70 bg-base/45 px-3 py-2;
+  }
+  .chart-segments {
+    @apply inline-flex items-center overflow-hidden rounded-md border border-edge bg-base/80 p-0.5;
+  }
+  .chart-segments > button {
+    @apply rounded px-2.5 py-1 font-mono text-xs font-medium text-slate-400 transition-colors hover:text-slate-100;
+  }
+  .chart-segments > button[aria-pressed='true'] {
+    @apply bg-sky-500/25 text-sky-200 shadow-sm;
+  }
+  .chart-tool-group {
+    @apply inline-flex flex-wrap items-center gap-1.5;
+  }
+  .chart-tool-label {
+    @apply text-[11px] font-medium text-slate-500;
+  }
+  .indicator-chip {
+    @apply inline-flex cursor-pointer select-none items-center gap-1 rounded-md border border-edge/80 bg-panel/80 px-2 py-1 text-[11px] font-medium text-slate-400 transition-colors hover:border-slate-600 hover:text-slate-200;
+  }
+  .indicator-chip:has(input:checked) {
+    @apply border-sky-400/60 bg-sky-400/15 text-sky-200;
+  }
+  .chart-readout {
+    @apply border-b border-edge/70 bg-base/30;
+  }
+  .chart-readout-row {
+    @apply flex min-h-7 flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1 font-mono text-[11.5px] text-slate-200;
+  }
+  .chart-readout-row b {
+    @apply font-medium text-slate-400;
+  }
+  .chart-indicator-values {
+    @apply border-t border-edge/50 bg-base/20 text-[11px] text-slate-300;
+  }
+  .chart-error {
+    @apply border-b border-amber-400/30 bg-amber-400/10 px-3 py-1.5 text-xs text-amber-200;
+  }
+  .chart-main {
+    @apply h-[360px] w-full;
+  }
+  .chart-pane-title {
+    @apply border-t border-edge/80 bg-base/40 px-3 py-1 text-[11px] font-medium text-slate-400;
+  }
+  .chart-subpane {
+    @apply h-[112px] w-full;
+  }
+}
+
+[data-scheme] { --rise: #34d399; --fall: #fb7185; }
+[data-scheme='cn'] { --rise: #fb7185; --fall: #34d399; }
+.rise { color: var(--rise); }
+.fall { color: var(--fall); }
+.bg-rise { background: var(--rise); }
+.bg-fall { background: var(--fall); }
+
+.workspace { grid-template-columns: minmax(180px, 232px) minmax(0, 1fr) minmax(265px, 336px); }
+@media (max-width: 1150px) {
+  .workspace { grid-template-columns: minmax(155px, 195px) minmax(0, 1fr) minmax(230px, 275px); }
+}
+@media (max-width: 900px) {
+  .workspace { grid-template-columns: minmax(145px, 175px) minmax(0, 1fr); }
+  .workspace > aside { grid-column: 2; }
+}
+@media (max-width: 550px) {
+  .workspace { grid-template-columns: minmax(0, 1fr); }
+  .workspace > aside { grid-column: 1; }
+}
