@@ -3,101 +3,268 @@
 @tailwind utilities;
 
 @layer base {
-  html { color-scheme: dark; }
+  :root {
+    --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+    --apple-blue: #0a84ff;
+    --apple-bg: #050608;
+    --apple-card: rgba(24, 26, 32, 0.78);
+    --apple-elevated: rgba(36, 39, 48, 0.85);
+  }
+
+  html {
+    color-scheme: dark;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
   body {
-    @apply min-w-[320px] bg-base text-sm text-slate-200 tabular-nums antialiased;
-    background-image: radial-gradient(circle at 12% 0%, rgba(56, 189, 248, 0.06), transparent 42%);
+    @apply min-w-[320px] bg-[#050608] text-sm text-zinc-100 tabular-nums antialiased;
+    background-image:
+      radial-gradient(ellipse 75% 40% at 50% -14rem, rgba(10, 132, 255, 0.14), transparent 70%),
+      radial-gradient(circle at 90% 10%, rgba(48, 209, 88, 0.04), transparent 35%);
+    background-attachment: fixed;
   }
+
+  .font-mono {
+    font-family: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    font-variant-numeric: tabular-nums;
+  }
+
   input:not([type='checkbox']), select, textarea {
-    @apply rounded-md border border-slate-700/90 bg-base/90 px-2.5 py-1.5 text-sm text-slate-100 outline-none transition-colors focus:border-sky-400;
+    @apply rounded-xl border border-white/[0.1] bg-black/45 px-3 py-2 text-sm text-zinc-100 outline-none;
+    transition: border-color 160ms var(--ease-spring), background-color 160ms var(--ease-spring), box-shadow 160ms var(--ease-spring);
   }
-  :focus-visible { @apply outline outline-2 outline-offset-2 outline-sky-400; }
-  button:disabled { @apply cursor-not-allowed opacity-45; }
+  input:not([type='checkbox']):hover:not(:disabled),
+  select:hover:not(:disabled),
+  textarea:hover:not(:disabled) {
+    @apply border-white/[0.18] bg-black/60;
+  }
+  input:not([type='checkbox']):focus,
+  select:focus,
+  textarea:focus {
+    border-color: rgba(10, 132, 255, 0.85);
+    box-shadow: 0 0 0 3.5px rgba(10, 132, 255, 0.22);
+  }
+
+  input[type='checkbox'] {
+    @apply h-4 w-4 cursor-pointer rounded accent-[#0a84ff];
+  }
+
+  :focus-visible {
+    @apply outline outline-2 outline-offset-2 outline-[#0a84ff];
+  }
+
+  button:disabled {
+    @apply cursor-not-allowed opacity-40;
+  }
+
+  /* macOS 极细暗色滚动条 */
+  ::-webkit-scrollbar { width: 7px; height: 7px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.18);
+    border-radius: 9999px;
+    border: 2px solid transparent;
+    background-clip: content-box;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: rgba(255, 255, 255, 0.34);
+    border: 2px solid transparent;
+    background-clip: content-box;
+  }
+}
+
+@keyframes apple-sheet-in {
+  from { opacity: 0; transform: scale(0.965) translateY(8px); }
+  to { opacity: 1; transform: scale(1) translateY(0); }
+}
+
+@keyframes apple-toast-in {
+  from { opacity: 0; transform: translateY(10px) scale(0.96); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes apple-banner-in {
+  from { opacity: 0; transform: translateY(-6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes digit-flip-up {
+  0% { opacity: 0; transform: translateY(48%) rotateX(-68deg); filter: blur(1px); }
+  65% { opacity: 1; transform: translateY(-4%) rotateX(6deg); filter: blur(0); }
+  100% { opacity: 1; transform: translateY(0) rotateX(0deg); filter: blur(0); }
+}
+
+@keyframes digit-flip-down {
+  0% { opacity: 0; transform: translateY(-48%) rotateX(68deg); filter: blur(1px); }
+  65% { opacity: 1; transform: translateY(4%) rotateX(-6deg); filter: blur(0); }
+  100% { opacity: 1; transform: translateY(0) rotateX(0deg); filter: blur(0); }
+}
+
+@keyframes price-flash-up {
+  0% { color: var(--rise); text-shadow: 0 0 18px color-mix(in srgb, var(--rise) 45%, transparent); }
+  100% { color: inherit; text-shadow: none; }
+}
+
+@keyframes price-flash-down {
+  0% { color: var(--fall); text-shadow: 0 0 18px color-mix(in srgb, var(--fall) 45%, transparent); }
+  100% { color: inherit; text-shadow: none; }
 }
 
 @layer components {
-  /* 顶栏 */
+  /* macOS 顶栏：Liquid Glass 导航条 */
   .terminal-header {
-    @apply sticky top-0 z-20 flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-edge/90 bg-base/95 px-4 py-2.5 backdrop-blur-md;
-    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.03);
+    @apply sticky top-0 z-20 flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-white/[0.08] bg-[#0b0c10]/75 px-5 py-3;
+    backdrop-filter: blur(32px) saturate(190%);
+    -webkit-backdrop-filter: blur(32px) saturate(190%);
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 12px 32px -18px rgba(0, 0, 0, 0.8);
   }
   .terminal-mark {
-    @apply rounded-lg border border-sky-400/25 bg-sky-400/15 p-1.5 text-sky-300 shadow-inner;
+    @apply grid h-9 w-9 place-items-center rounded-2xl border border-white/[0.14] bg-gradient-to-b from-[#0a84ff]/35 to-[#0a84ff]/15 text-sky-300;
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.2) inset, 0 6px 16px -6px rgba(10, 132, 255, 0.45);
   }
   .connection-status {
-    @apply inline-flex items-center gap-1.5 rounded-full border border-edge bg-panel/80 px-2.5 py-0.5 text-[11px] text-slate-300;
+    @apply inline-flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.05] px-3 py-1 text-[11px] font-medium text-zinc-300;
   }
 
-  /* 通用面板与按钮 */
+  /* Apple 面板容器：macOS Grouped Card */
   .panel {
-    @apply rounded-xl border border-edge/90 bg-panel/95;
-    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.025) inset, 0 8px 24px -16px rgba(0, 0, 0, 0.65);
+    @apply rounded-[20px] border border-white/[0.08] bg-[#14161b]/80 backdrop-blur-2xl;
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.06) inset, 0 20px 50px -28px rgba(0, 0, 0, 0.9);
   }
   .panel-title {
-    @apply flex min-h-10 items-center gap-2 border-b border-edge/80 bg-slate-900/35 px-3.5 py-2 text-[13px] font-semibold tracking-wide text-slate-100;
+    @apply flex min-h-11 items-center gap-2 border-b border-white/[0.06] bg-white/[0.018] px-4 py-2.5 text-[13px] font-semibold tracking-tight text-zinc-100;
   }
-  .panel-title > svg { @apply text-sky-300; }
+  .panel-title > svg { @apply text-[#0a84ff]; }
+
+  /* Apple 胶囊按钮体系 */
   .button, .primary, .hsbc {
-    @apply inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-slate-700/90 bg-slate-800/90 px-2.5 py-1.5 text-xs font-medium text-slate-100 transition-colors hover:border-slate-600 hover:bg-slate-700/90 disabled:hover:bg-slate-800/90;
+    @apply inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 py-1.5 text-xs font-medium select-none;
+    transition: transform 130ms var(--ease-spring), background-color 150ms ease, border-color 150ms ease, box-shadow 150ms ease, opacity 150ms ease;
+  }
+  .button:active:not(:disabled),
+  .primary:active:not(:disabled),
+  .hsbc:active:not(:disabled),
+  .chip:active:not(:disabled),
+  .icon:active:not(:disabled) {
+    transform: scale(0.96);
+  }
+  .button {
+    @apply border-white/[0.1] bg-white/[0.07] text-zinc-100 hover:border-white/[0.18] hover:bg-white/[0.13] disabled:hover:bg-white/[0.07];
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.06) inset;
   }
   .primary {
-    @apply border-sky-500/50 bg-sky-500/20 text-sky-100 hover:border-sky-400/70 hover:bg-sky-500/30;
+    @apply border-[#0a84ff]/60 bg-[#0a84ff] font-semibold text-white hover:bg-[#1a8eff];
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.25) inset, 0 6px 18px -6px rgba(10, 132, 255, 0.65);
   }
   .hsbc {
-    @apply border-rose-500/80 bg-rose-700 font-semibold text-white shadow-sm hover:bg-rose-600;
+    @apply border-rose-400/45 bg-gradient-to-b from-[#ff3b30] to-[#d70015] font-semibold text-white hover:from-[#ff4d42] hover:to-[#e60017];
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.24) inset, 0 6px 18px -6px rgba(255, 59, 48, 0.55);
   }
+
   .chip {
-    @apply rounded-md border border-slate-700/80 bg-base/60 px-2.5 py-1 text-xs font-medium text-slate-300 transition-colors hover:border-slate-600 hover:bg-slate-800 hover:text-slate-100;
+    @apply rounded-full border border-white/[0.09] bg-white/[0.05] px-3 py-1 text-xs font-medium text-zinc-300 select-none;
+    transition: transform 130ms var(--ease-spring), background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+  }
+  .chip:hover:not(:disabled) {
+    @apply border-white/[0.18] bg-white/[0.11] text-white;
   }
   .chip.active {
-    @apply border-sky-400/70 bg-sky-400/20 text-sky-200 shadow-sm;
+    @apply border-[#0a84ff]/60 bg-[#0a84ff]/25 text-sky-100;
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.12) inset;
   }
+
   .icon {
-    @apply inline-grid shrink-0 place-items-center rounded-md p-1 text-slate-400 transition-colors hover:bg-slate-700/70 hover:text-slate-100;
+    @apply inline-grid shrink-0 place-items-center rounded-full p-1.5 text-zinc-400;
+    transition: transform 130ms var(--ease-spring), background-color 150ms ease, color 150ms ease;
   }
-  .muted { @apply text-xs leading-relaxed text-slate-400; }
-  .field { @apply grid min-w-0 gap-1 text-xs text-slate-300; }
+  .icon:hover:not(:disabled) {
+    @apply bg-white/[0.1] text-white;
+  }
+
+  .muted { @apply text-xs leading-relaxed text-zinc-400; }
+  .field { @apply grid min-w-0 gap-1.5 text-xs font-medium text-zinc-300; }
   .field > * { @apply w-full min-w-0; }
+
   .source {
-    @apply inline-flex items-center whitespace-nowrap rounded-md border border-slate-700 bg-slate-800/90 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-slate-300;
+    @apply inline-flex items-center whitespace-nowrap rounded-full border border-white/[0.1] bg-white/[0.06] px-2 py-0.5 text-[10px] font-semibold tracking-wide text-zinc-300;
   }
-  .source-live { @apply border-emerald-400/30 bg-emerald-400/10 text-emerald-200; }
+  .source-live { @apply border-[#30d158]/35 bg-[#30d158]/15 text-[#6ee787]; }
   .source-mock { @apply border-amber-400/40 bg-amber-400/15 text-amber-200; }
 
-  /* 自选股列表 */
+  /* Apple 分段控制器 (macOS Pill Segmented Control) */
+  .segmented-control {
+    @apply inline-flex items-center gap-0.5 rounded-full border border-white/[0.08] bg-black/45 p-1;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45) inset;
+  }
+  .segmented-control > button {
+    @apply rounded-full px-3.5 py-1 text-xs font-medium text-zinc-400 select-none;
+    transition: transform 120ms var(--ease-spring), background-color 160ms var(--ease-spring), color 160ms ease, box-shadow 160ms ease;
+  }
+  .segmented-control > button:hover:not([aria-pressed='true']) {
+    @apply text-zinc-100;
+  }
+  .segmented-control > button:active {
+    transform: scale(0.96);
+  }
+  .segmented-control > button[aria-pressed='true'] {
+    @apply bg-white/[0.16] font-semibold text-white;
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.16) inset, 0 2px 8px rgba(0, 0, 0, 0.4);
+  }
+
+  /* macOS Sidebar 风格自选股列表 */
   .watch-list {
-    @apply divide-y divide-edge/80 border-t border-edge/80;
+    @apply space-y-1 border-t border-white/[0.06] p-2;
   }
   .watch-row {
-    @apply flex items-center gap-1 border-l-2 border-transparent pr-1.5 transition-colors hover:bg-slate-800/55;
+    @apply relative flex items-center gap-1 rounded-xl pr-1.5;
+    transition: background-color 150ms ease;
+  }
+  .watch-row:hover {
+    @apply bg-white/[0.05];
   }
   .watch-row[data-selected='true'] {
-    @apply border-sky-400 bg-sky-400/10;
+    @apply bg-[#0a84ff]/20;
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.08) inset;
   }
   .watch-select {
-    @apply flex min-w-0 flex-1 items-center justify-between gap-2 px-2.5 py-2.5 text-left;
+    @apply flex min-w-0 flex-1 items-center justify-between gap-2 px-2.5 py-2 text-left;
+    transition: transform 120ms var(--ease-spring);
+  }
+  .watch-select:active {
+    transform: scale(0.985);
   }
   .watch-remove {
-    @apply opacity-60 hover:opacity-100;
+    @apply opacity-35 hover:opacity-100;
   }
 
-  /* 涨跌胶囊 */
+  /* Apple Stocks 标志性实心涨跌胶囊 */
   .change-pill {
-    @apply inline-flex items-center rounded px-1.5 py-0.5 text-[11px] font-medium leading-tight;
+    @apply inline-flex min-w-[64px] items-center justify-center rounded-[7px] bg-white/[0.09] px-2 py-0.5 text-[11px] font-semibold leading-tight text-zinc-200;
   }
   .change-pill.rise {
-    background: color-mix(in srgb, var(--rise) 14%, transparent);
+    background: var(--rise);
+    color: #ffffff;
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.2) inset;
   }
   .change-pill.fall {
-    background: color-mix(in srgb, var(--fall) 14%, transparent);
+    background: var(--fall);
+    color: #ffffff;
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.2) inset;
   }
 
-  /* 行情摘要区 */
+  /* 行情摘要区 (Apple Stocks Hero Header) */
   .snapshot-hero {
-    @apply flex flex-wrap items-center gap-3 px-3.5 py-3;
+    @apply flex flex-wrap items-end justify-between gap-4 px-5 pb-5 pt-5;
+  }
+  .snapshot-price {
+    font-size: clamp(2.35rem, 4.4vw, 3.25rem);
+    letter-spacing: -0.045em;
+    font-variant-numeric: tabular-nums;
   }
   .quote-metrics {
-    @apply grid grid-cols-3 gap-x-3 gap-y-2.5 border-t border-edge/80 px-3.5 py-3 md:grid-cols-5;
+    @apply grid grid-cols-3 gap-x-4 gap-y-3 border-t border-white/[0.06] bg-white/[0.015] px-5 py-4 md:grid-cols-5;
   }
   .quote-metrics > div {
     @apply min-w-0 space-y-0.5;
@@ -108,71 +275,163 @@
     @apply flex flex-col;
   }
   .chart-toolbar {
-    @apply flex flex-wrap items-center gap-2 border-b border-edge/70 bg-base/45 px-3 py-2;
+    @apply flex flex-wrap items-center gap-2.5 border-b border-white/[0.06] bg-white/[0.015] px-4 py-2.5;
   }
   .chart-segments {
-    @apply inline-flex items-center overflow-hidden rounded-md border border-edge bg-base/80 p-0.5;
+    @apply inline-flex items-center gap-0.5 rounded-full border border-white/[0.08] bg-black/45 p-1;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45) inset;
   }
   .chart-segments > button {
-    @apply rounded px-2.5 py-1 font-mono text-xs font-medium text-slate-400 transition-colors hover:text-slate-100;
+    @apply rounded-full px-3 py-1 font-mono text-xs font-medium text-zinc-400 select-none;
+    transition: transform 120ms var(--ease-spring), background-color 160ms var(--ease-spring), color 160ms ease;
+  }
+  .chart-segments > button:hover:not([aria-pressed='true']) {
+    @apply text-white;
+  }
+  .chart-segments > button:active {
+    transform: scale(0.95);
   }
   .chart-segments > button[aria-pressed='true'] {
-    @apply bg-sky-500/25 text-sky-200 shadow-sm;
+    @apply bg-white/[0.16] font-semibold text-white;
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.16) inset, 0 2px 8px rgba(0, 0, 0, 0.4);
   }
   .chart-tool-group {
     @apply inline-flex flex-wrap items-center gap-1.5;
   }
   .chart-tool-label {
-    @apply text-[11px] font-medium text-slate-500;
+    @apply text-[11px] font-medium text-zinc-500;
   }
   .indicator-chip {
-    @apply inline-flex cursor-pointer select-none items-center gap-1 rounded-md border border-edge/80 bg-panel/80 px-2 py-1 text-[11px] font-medium text-slate-400 transition-colors hover:border-slate-600 hover:text-slate-200;
+    @apply inline-flex cursor-pointer select-none items-center gap-1 rounded-full border border-white/[0.08] bg-white/[0.04] px-2.5 py-1 text-[11px] font-medium text-zinc-400;
+    transition: transform 120ms var(--ease-spring), background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+  }
+  .indicator-chip:hover {
+    @apply border-white/[0.16] bg-white/[0.08] text-zinc-100;
+  }
+  .indicator-chip:active {
+    transform: scale(0.96);
   }
   .indicator-chip:has(input:checked) {
-    @apply border-sky-400/60 bg-sky-400/15 text-sky-200;
+    @apply border-[#0a84ff]/55 bg-[#0a84ff]/20 text-sky-100;
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.1) inset;
   }
   .chart-readout {
-    @apply border-b border-edge/70 bg-base/30;
+    @apply border-b border-white/[0.06] bg-black/25;
   }
   .chart-readout-row {
-    @apply flex min-h-7 flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1 font-mono text-[11.5px] text-slate-200;
+    @apply flex min-h-7 flex-wrap items-center gap-x-3 gap-y-1 px-4 py-1.5 font-mono text-[11.5px] text-zinc-200;
   }
   .chart-readout-row b {
-    @apply font-medium text-slate-400;
+    @apply font-medium text-zinc-500;
   }
   .chart-indicator-values {
-    @apply border-t border-edge/50 bg-base/20 text-[11px] text-slate-300;
+    @apply border-t border-white/[0.045] bg-black/15 text-[11px] text-zinc-300;
   }
   .chart-error {
-    @apply border-b border-amber-400/30 bg-amber-400/10 px-3 py-1.5 text-xs text-amber-200;
+    @apply border-b border-amber-400/30 bg-amber-400/10 px-4 py-2 text-xs text-amber-200;
   }
   .chart-main {
     @apply h-[360px] w-full;
   }
   .chart-pane-title {
-    @apply border-t border-edge/80 bg-base/40 px-3 py-1 text-[11px] font-medium text-slate-400;
+    @apply border-t border-white/[0.06] bg-white/[0.015] px-4 py-1.5 text-[11px] font-medium text-zinc-400;
   }
   .chart-subpane {
     @apply h-[112px] w-full;
   }
+
+  /* Apple Sheet 风格弹窗与悬浮提示 */
+  .apple-dialog {
+    @apply rounded-[22px] border border-white/[0.12] bg-[#16181e]/90 p-0 text-zinc-100 backdrop-blur-2xl;
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.09) inset, 0 32px 80px -16px rgba(0, 0, 0, 0.92);
+    animation: apple-sheet-in 200ms var(--ease-spring);
+  }
+  .apple-dialog::backdrop {
+    background: rgba(0, 0, 0, 0.65);
+    backdrop-filter: blur(10px);
+  }
+  .apple-toast {
+    @apply fixed bottom-5 right-5 z-30 max-w-[calc(100vw-2.5rem)] rounded-full border border-white/[0.14] bg-[#1c1e26]/90 px-5 py-2.5 text-sm font-medium text-white backdrop-blur-2xl;
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.1) inset, 0 16px 36px -12px rgba(0, 0, 0, 0.82);
+    animation: apple-toast-in 220ms var(--ease-spring);
+  }
+  .apple-alert-banner {
+    @apply flex items-center gap-2.5 border-b border-amber-400/30 bg-amber-400/[0.12] px-5 py-2.5 text-sm text-amber-100 backdrop-blur-md;
+    animation: apple-banner-in 180ms var(--ease-spring);
+  }
+
+  /* 价格翻页刷新动画 */
+  .price-flip {
+    display: inline-flex;
+    align-items: baseline;
+    perspective: 420px;
+    font-variant-numeric: tabular-nums;
+  }
+  .price-flip-char {
+    display: inline-block;
+    transform-origin: center center;
+    backface-visibility: hidden;
+  }
+  .price-flip-up .price-flip-char[data-changed='true'] {
+    animation: digit-flip-up 340ms var(--ease-spring) both;
+  }
+  .price-flip-down .price-flip-char[data-changed='true'] {
+    animation: digit-flip-down 340ms var(--ease-spring) both;
+  }
+  .price-flip-up {
+    animation: price-flash-up 650ms ease-out;
+  }
+  .price-flip-down {
+    animation: price-flash-down 650ms ease-out;
+  }
 }
 
-[data-scheme] { --rise: #34d399; --fall: #fb7185; }
-[data-scheme='cn'] { --rise: #fb7185; --fall: #34d399; }
+[data-scheme] { --rise: #30d158; --fall: #ff453a; }
+[data-scheme='cn'] { --rise: #ff453a; --fall: #30d158; }
 .rise { color: var(--rise); }
 .fall { color: var(--fall); }
 .bg-rise { background: var(--rise); }
 .bg-fall { background: var(--fall); }
 
-.workspace { grid-template-columns: minmax(180px, 232px) minmax(0, 1fr) minmax(265px, 336px); }
+.workspace { grid-template-columns: minmax(195px, 248px) minmax(0, 1fr) minmax(275px, 342px); }
+@media (min-width: 901px) {
+  .watchlist-sticky {
+    position: sticky;
+    top: 4.75rem;
+    z-index: 10;
+    max-height: calc(100vh - 5.75rem);
+    overflow-y: auto;
+  }
+  .snapshot-sticky {
+    position: sticky;
+    top: 4.75rem;
+    z-index: 10;
+    background: rgba(18, 20, 26, 0.94);
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.06) inset, 0 22px 44px -18px rgba(0, 0, 0, 0.95);
+  }
+}
 @media (max-width: 1150px) {
-  .workspace { grid-template-columns: minmax(155px, 195px) minmax(0, 1fr) minmax(230px, 275px); }
+  .workspace { grid-template-columns: minmax(175px, 210px) minmax(0, 1fr) minmax(240px, 285px); }
 }
 @media (max-width: 900px) {
-  .workspace { grid-template-columns: minmax(145px, 175px) minmax(0, 1fr); }
+  .workspace { grid-template-columns: minmax(0, 1fr) minmax(245px, 0.7fr); }
+  .workspace > :first-child { grid-column: 1 / -1; }
+  .workspace > :first-child .watch-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 4px; }
   .workspace > aside { grid-column: 2; }
 }
 @media (max-width: 550px) {
-  .workspace { grid-template-columns: minmax(0, 1fr); }
-  .workspace > aside { grid-column: 1; }
+  .terminal-header { @apply px-3.5 py-2.5; }
+  .workspace { grid-template-columns: minmax(0, 1fr); @apply gap-3 p-3; }
+  .workspace > :first-child, .workspace > aside { grid-column: 1; }
+  .chart-main { height: 290px; }
+  .snapshot-hero { @apply gap-2.5 py-4; }
+  .quote-metrics { @apply grid-cols-3 px-4 py-3; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

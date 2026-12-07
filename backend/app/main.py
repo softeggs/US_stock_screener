@@ -9,9 +9,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import TypeAdapter, ValidationError
 
 from .config import DATA_DIR, SettingsStore
+from .cross_predictor import predict_cross
 from .market_data import MarketData, test_proxy
 from .schemas import (
-    AlertCreate, AlertItem, AppSettings, CandleSeries, Interval, ProxyTestRequest, ProxyTestResult,
+    AlertCreate, AlertItem, AppSettings, CandleSeries, CrossPredictionResult, CrossPredictorConfig,
+    CrossPredictRequest, Interval, ProxyTestRequest, ProxyTestResult,
     QuoteData, QuoteUpdate, Symbol, TradePlanCreate, TradePlanItem, WatchlistItem,
 )
 from .storage import Storage
@@ -31,17 +33,20 @@ def create_app(data_dir: Path = DATA_DIR, clock: Callable[[], float] | None = No
         while True:
             await active.wait()
             config = settings.load()
-            watched = [item.symbol for item in storage.watchlist()]
-            # 预警可独立于自选，集中判定一次再广播，避免多个页面争抢同一触发事件。
-            symbols = list(dict.fromkeys([*watched, *(a.symbol for a in storage.alerts() if not a.triggered)]))
-            snapshots = {quote.symbol: quote for quote in await market.quotes(symbols, config)}
-            if subscribers:
-                events = storage.trigger(snapshots, allow_mock=config.data_source == 'mock')
-                message = QuoteUpdate(quotes=[snapshots[s] for s in watched], alerts=events).model_dump_json()
-                for queue in subscribers.copy():
-                    if queue.full():
-                        queue.get_nowait()
-                    queue.put_nowait(message)
+            try:
+                watched = [item.symbol for item in storage.watchlist()]
+                # 预警可独立于自选，集中判定一次再广播，避免多个页面争抢同一触发事件。
+                symbols = list(dict.fromkeys([*watched, *(a.symbol for a in storage.alerts() if not a.triggered)]))
+                snapshots = {quote.symbol: quote for quote in await market.quotes(symbols, config)}
+                if subscribers:
+                    events = storage.trigger(snapshots, allow_mock=config.data_source == 'mock')
+                    message = QuoteUpdate(quotes=[snapshots[s] for s in watched], alerts=events).model_dump_json()
+                    for queue in subscribers.copy():
+                        if queue.full():
+                            queue.get_nowait()
+                        queue.put_nowait(message)
+            except Exception:
+                pass
             await asyncio.sleep(config.refresh_interval_sec)
 
     @asynccontextmanager
@@ -114,6 +119,53 @@ def create_app(data_dir: Path = DATA_DIR, clock: Callable[[], float] | None = No
     @app.get('/api/candles/{symbol}')
     async def candles(symbol: Symbol, interval: Interval = '5m') -> CandleSeries:
         return await market.candles(symbol, interval, settings.load())
+
+    @app.post('/api/signals/predict')
+    def predict_signal(payload: CrossPredictRequest) -> CrossPredictionResult:
+        return predict_cross(
+            symbol=payload.symbol,
+            interval=payload.interval,
+            candles=payload.candles,
+            config=payload.config,
+            higher_tf_candles=payload.higher_tf_candles,
+        )
+
+    @app.get('/api/signals/{symbol}')
+    async def signal_for_symbol(
+        symbol: Symbol,
+        interval: Interval = '1h',
+        fast_period: int = 5,
+        slow_period: int = 20,
+        lookback_chop: int = 20,
+        max_est_bars: int = 3,
+        higher_tf: Interval | None = None,
+    ) -> CrossPredictionResult:
+        try:
+            cfg = CrossPredictorConfig(
+                fast_period=fast_period,
+                slow_period=slow_period,
+                lookback_chop=lookback_chop,
+                max_est_bars=max_est_bars,
+            )
+        except ValidationError as exc:
+            raise HTTPException(422, '预测引擎参数无效') from exc
+        config = settings.load()
+        if higher_tf and higher_tf != interval:
+            main_series, htf_series = await asyncio.gather(
+                market.candles(symbol, interval, config),
+                market.candles(symbol, higher_tf, config),
+            )
+            higher_candles = htf_series.candles
+        else:
+            main_series = await market.candles(symbol, interval, config)
+            higher_candles = None
+        return predict_cross(
+            symbol=symbol,
+            interval=interval,
+            candles=main_series.candles,
+            config=cfg,
+            higher_tf_candles=higher_candles,
+        )
 
     @app.get('/api/alerts')
     def alerts() -> list[AlertItem]:

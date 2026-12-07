@@ -24,9 +24,9 @@ export default function SettingsModal({ settings, close, save }: { settings: Set
     finally { setSaving(false) }
   }
 
-  return <dialog ref={dialog} onCancel={event => { event.preventDefault(); if (!saving) close() }} className="panel w-[min(94vw,530px)] p-0 text-slate-200 backdrop:bg-black/70" aria-labelledby="settings-title">
+  return <dialog ref={dialog} onCancel={event => { event.preventDefault(); if (!saving) close() }} className="apple-dialog w-[min(94vw,540px)]" aria-labelledby="settings-title">
     <div className="panel-title"><Settings2 size={17} /><h2 id="settings-title">终端设置</h2><button className="icon ml-auto" onClick={close} disabled={saving} aria-label="关闭设置"><X size={17} /></button></div>
-    <form className="space-y-4 p-4" onSubmit={submit}>
+    <form className="space-y-4 p-5" onSubmit={submit}>
       <fieldset disabled={saving} className="space-y-4">
         <label className="field">本地代理地址<input value={draft.proxy_url} disabled={testing} onChange={event => setProxy(event.target.value)} placeholder="留空使用直连" /></label>
         <div className="flex flex-wrap gap-2">
@@ -35,11 +35,22 @@ export default function SettingsModal({ settings, close, save }: { settings: Set
         </div>
         <p className="muted">本机使用 Clash 无需开启允许局域网连接。</p>
         {result && <p role="status" className={result.ok ? 'text-emerald-300' : 'text-amber-300'}>{result.message} · {result.latency_ms} ms</p>}
-        <label className="field">数据源<select value={draft.data_source} onChange={event => patch('data_source', event.target.value as Settings['data_source'])}><option value="auto">自动</option><option value="yahoo">Yahoo</option><option value="finnhub">Finnhub</option><option value="mock">模拟演示</option></select></label>
+        <label className="field">数据源<select value={draft.data_source} onChange={event => patch('data_source', event.target.value as Settings['data_source'])}><option value="auto">自动（优先 Alpaca / Finnhub）</option><option value="alpaca">Alpaca 实时 (IEX)</option><option value="yahoo">Yahoo</option><option value="finnhub">Finnhub</option><option value="mock">模拟演示</option></select></label>
+        <div className="grid grid-cols-2 gap-3">
+          <label className="field">Alpaca API Key ID<input type="password" autoComplete="off" value={draft.alpaca_api_key} onChange={event => patch('alpaca_api_key', event.target.value)} placeholder="免费注册 Alpaca 获取" /></label>
+          <label className="field">Alpaca Secret Key<input type="password" autoComplete="off" value={draft.alpaca_api_secret} onChange={event => patch('alpaca_api_secret', event.target.value)} placeholder="与 Key ID 配对" /></label>
+        </div>
         <label className="field">Finnhub API Key<input type="password" autoComplete="off" value={draft.finnhub_api_key} onChange={event => patch('finnhub_api_key', event.target.value)} placeholder="可选；仅存本地" /></label>
         <div className="grid grid-cols-2 gap-3">
           <label className="field">刷新频率（秒）<input required type="number" min="1" max="300" value={Number.isNaN(draft.refresh_interval_sec) ? '' : draft.refresh_interval_sec} onChange={event => patch('refresh_interval_sec', event.target.valueAsNumber)} /></label>
           <label className="field">汇丰最低佣金参考（USD）<input required type="number" min="0" step="0.01" value={Number.isNaN(draft.hsbc_commission_min) ? '' : draft.hsbc_commission_min} onChange={event => patch('hsbc_commission_min', event.target.valueAsNumber)} /></label>
+        </div>
+        <div className="field">
+          <span>时间轴时区</span>
+          <div className="segmented-control grid w-full grid-cols-2" role="group" aria-label="时间轴时区">
+            <button type="button" aria-pressed={draft.time_zone === 'et'} onClick={() => patch('time_zone', 'et')}>北美时间 (ET · 默认)</button>
+            <button type="button" aria-pressed={draft.time_zone === 'cn'} onClick={() => patch('time_zone', 'cn')}>北京时间 (BJT)</button>
+          </div>
         </div>
         <div className="space-y-2">
           <h3 className="text-sm font-medium">汇丰 Trade25 免佣计划</h3>

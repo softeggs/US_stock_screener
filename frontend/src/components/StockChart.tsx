@@ -1,7 +1,7 @@
 import { memo, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
-import { ColorType, CrosshairMode, LineStyle, createChart, type IChartApi, type LogicalRange, type MouseEventParams, type Time, type UTCTimestamp } from 'lightweight-charts'
+import { ColorType, CrosshairMode, LineStyle, createChart, type IChartApi, type IPriceLine, type LogicalRange, type MouseEventParams, type Time, type UTCTimestamp } from 'lightweight-charts'
 import { ChartCandlestick } from 'lucide-react'
-import { fmt, sourceNames, type Candle, type CandleSeries, type Interval, type Settings } from '../api'
+import { fmt, sourceNames, timeZones, type Candle, type CandleSeries, type Interval, type Settings, type TimeZoneMode } from '../api'
 import { calcBOLL, calcMACD, calcRSI, calcSMA } from '../utils/indicators'
 import { candleKey, incrementalStart } from '../utils/marketUpdates'
 
@@ -13,16 +13,23 @@ const groups = [
   { label: '量能 / 副图', items: ['成交量', 'MACD', 'RSI'] },
 ] as const
 type Toggle = (typeof groups)[number]['items'][number]
+const maColorMap: Partial<Record<Toggle, string>> = Object.fromEntries(periods.map((p, i) => [`MA${p}` as Toggle, maColors[i]]))
 type PaneKind = 'price' | 'macd' | 'rsi'
 const toggleLabels: Partial<Record<Toggle, string>> = { BOLL: 'BOLL(20,2)', MACD: 'MACD(12,26,9)', RSI: 'RSI(14)' }
 const empty: Candle[] = []
 const stamp = (time: number): UTCTimestamp => time as UTCTimestamp
-const nyTime = new Intl.DateTimeFormat('zh-CN', { timeZone: 'America/New_York', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
-const nyDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' })
+const chartTimes = {
+  et: new Intl.DateTimeFormat('zh-CN', { timeZone: timeZones.et.zone, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }),
+  cn: new Intl.DateTimeFormat('zh-CN', { timeZone: timeZones.cn.zone, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }),
+}
+const chartDates = {
+  et: new Intl.DateTimeFormat('en-CA', { timeZone: timeZones.et.zone, year: 'numeric', month: '2-digit', day: '2-digit' }),
+  cn: new Intl.DateTimeFormat('en-CA', { timeZone: timeZones.cn.zone, year: 'numeric', month: '2-digit', day: '2-digit' }),
+}
 
 interface Props {
   series: CandleSeries | null; interval: Interval; setInterval: (value: Interval) => void;
-  scheme: Settings['color_scheme']; error: string;
+  scheme: Settings['color_scheme']; timeZone?: TimeZoneMode; triggerPrice?: number | null; error: string;
 }
 
 function createHoverStore() {
@@ -82,6 +89,7 @@ interface Binding {
   write(candles: Candle[], values: Values, colors: Colors, from: number | null): void
   remove(): void
   tint?(colors: Colors): void
+  setTrigger?(price?: number | null): void
   colored?: boolean
 }
 
@@ -111,9 +119,23 @@ function createBindings(chart: IChartApi, kind: PaneKind, shown: ReadonlySet<Tog
   if (kind === 'price') {
     factories.set('price', () => {
       const api = chart.addCandlestickSeries({ borderVisible: false })
+      let triggerLine: IPriceLine | null = null
       return {
         ...bind(api, bar => ({ time: stamp(bar.time), open: bar.open, high: bar.high, low: bar.low, close: bar.close }), () => chart.removeSeries(api)),
         tint: ({ up, down }) => api.applyOptions({ upColor: up, downColor: down, wickUpColor: up, wickDownColor: down }),
+        setTrigger: (price) => {
+          if (triggerLine) { api.removePriceLine(triggerLine); triggerLine = null }
+          if (price != null && Number.isFinite(price)) {
+            triggerLine = api.createPriceLine({
+              price,
+              color: '#0a84ff',
+              lineWidth: 1,
+              lineStyle: LineStyle.Dashed,
+              axisLabelVisible: true,
+              title: '临界交叉',
+            })
+          }
+        },
       }
     })
     periods.forEach((period, i) => { if (shown.has(`MA${period}`)) line(`MA${period}`, maColors[i], (values, time) => values.sma[i].get(time)) })
@@ -211,7 +233,7 @@ function initialRange(length: number): LogicalRange {
   return { from: Math.max(0, length - 100), to: length + 2 } as LogicalRange
 }
 
-export default memo(function StockChart({ series, interval, setInterval, scheme, error }: Props) {
+export default memo(function StockChart({ series, interval, setInterval, scheme, timeZone = 'et', triggerPrice, error }: Props) {
   const [shown, setShown] = useState<ReadonlySet<Toggle>>(() => new Set(['MA5', 'MA20', '成交量', 'MACD']))
   const [hover] = useState(createHoverStore)
   const [panes] = useState(() => new Map<PaneKind, Pane>())
@@ -234,18 +256,20 @@ export default memo(function StockChart({ series, interval, setInterval, scheme,
     if (!sameKey) hover.reset()
     const newData = !before || before.candles !== candles || !sameKey
     const directionChanged = before?.scheme !== scheme
-    const colors = scheme === 'us' ? { up: '#34d399', down: '#fb7185' } : { up: '#fb7185', down: '#34d399' }
+    const colors = scheme === 'us' ? { up: '#30d158', down: '#ff453a' } : { up: '#ff453a', down: '#30d158' }
     const from = sameKey && newData ? incrementalStart(before.candles, candles) : null
     const oldRange = panes.get('price')?.chart.timeScale().getVisibleLogicalRange()
     const bottom = showRSI ? 'rsi' : showMACD ? 'macd' : 'price'
-    const dailyLabel = (time: Time) => source === 'mock' ? new Date(Number(time) * 1000).toISOString().slice(0, 10) : nyDate.format(Number(time) * 1000)
-    const axisKey = `${interval}/${source}/${bottom}`
+    const timeFormatter = chartTimes[timeZone]
+    const dateFormatter = chartDates[timeZone]
+    const dailyLabel = (time: Time) => source === 'mock' ? new Date(Number(time) * 1000).toISOString().slice(0, 10) : dateFormatter.format(Number(time) * 1000)
+    const axisKey = `${interval}/${source}/${bottom}/${timeZone}`
     panes.forEach((pane, kind) => {
       if (pane.axis !== axisKey) {
         pane.chart.applyOptions({
-          localization: { timeFormatter: (time: Time) => interval === '1d' ? dailyLabel(time) : nyTime.format(Number(time) * 1000) },
+          localization: { timeFormatter: (time: Time) => interval === '1d' ? dailyLabel(time) : timeFormatter.format(Number(time) * 1000) },
           timeScale: { timeVisible: interval !== '1d', visible: kind === bottom,
-            tickMarkFormatter: (time: Time, type: number) => interval === '1d' || type < 3 ? dailyLabel(time).slice(5) : nyTime.format(Number(time) * 1000).split(' ').at(-1) ?? '' },
+            tickMarkFormatter: (time: Time, type: number) => interval === '1d' || type < 3 ? dailyLabel(time).slice(5) : timeFormatter.format(Number(time) * 1000).split(' ').at(-1) ?? '' },
         })
         pane.axis = axisKey
       }
@@ -273,26 +297,36 @@ export default memo(function StockChart({ series, interval, setInterval, scheme,
       }
       panes.forEach(pane => setRange(pane, target))
     }
+    panes.get('price')?.bindings.get('price')?.setTrigger?.(candles.length ? triggerPrice : null)
     previous.current = { key, candles, scheme }
-  }, [candles, hover, interval, key, panes, scheme, showMACD, showRSI, shown, source, values])
+  }, [candles, hover, interval, key, panes, scheme, showMACD, showRSI, shown, source, timeZone, triggerPrice, values])
 
   return <section className="panel chart-panel overflow-hidden">
-    <div className="panel-title"><ChartCandlestick size={16} /> K 线图 <span className="ml-auto text-xs font-normal text-slate-400">{source ? sourceNames[source] : '等待数据'} · 美东时间</span></div>
+    <div className="panel-title"><ChartCandlestick size={16} /> K 线图 <span className="ml-auto text-xs font-normal text-slate-400">{source ? sourceNames[source] : '等待数据'} · {timeZones[timeZone].label}</span></div>
     <div className="chart-toolbar">
       <div className="chart-segments" role="group" aria-label="K 线周期">
         {intervals.map(value => <button key={value} aria-pressed={interval === value} onClick={() => setInterval(value)}>{value}</button>)}
       </div>
       {groups.map(({ label, items }) => <div key={label} className="chart-tool-group" role="group" aria-label={label}>
         <span className="chart-tool-label" aria-hidden="true">{label}</span>
-        {items.map(toggle => <label key={toggle} className="indicator-chip">
-          <input className="sr-only" type="checkbox" checked={shown.has(toggle)} onChange={() => setShown(current => {
-            const next = new Set(current)
-            if (next.has(toggle)) next.delete(toggle)
-            else next.add(toggle)
-            return next
-          })} />
-          <span>{toggleLabels[toggle] ?? toggle}</span>
-        </label>)}
+        {items.map(toggle => {
+          const lineColor = maColorMap[toggle]
+          const active = shown.has(toggle)
+          return <label
+            key={toggle}
+            className="indicator-chip"
+            style={lineColor && active ? { backgroundColor: `${lineColor}26`, borderColor: `${lineColor}99`, color: lineColor } : undefined}
+          >
+            <input className="sr-only" type="checkbox" checked={active} onChange={() => setShown(current => {
+              const next = new Set(current)
+              if (next.has(toggle)) next.delete(toggle)
+              else next.add(toggle)
+              return next
+            })} />
+            {lineColor && <i className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: lineColor }} />}
+            <span>{toggleLabels[toggle] ?? toggle}</span>
+          </label>
+        })}
       </div>)}
     </div>
     <ChartReadout lookup={lookup} latest={candles.at(-1)} shown={shown} values={values} hover={hover} />

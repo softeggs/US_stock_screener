@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AudioLines, BellRing, ExternalLink, Settings2, TrendingUp, X } from 'lucide-react'
-import { api, errorText, fmt, sourceNames, type AlertDraft, type AlertEvent, type AlertItem, type CandleSeries, type Interval, type Plan, type PlanDraft, type Quote, type QuoteUpdate, type Settings, type WatchlistItem } from './api'
+import { api, errorText, fmt, sourceNames, type AlertDraft, type AlertEvent, type AlertItem, type CandleSeries, type CrossPrediction, type Interval, type Plan, type PlanDraft, type Quote, type QuoteUpdate, type Settings, type WatchlistItem } from './api'
 import { AlertsPanel, Snapshot, SourceBadge, Watchlist } from './components/MarketPanels'
 import SettingsModal from './components/SettingsModal'
 import StockChart from './components/StockChart'
@@ -8,7 +8,7 @@ import TradingWorkspace, { openHsbc } from './components/TradingWorkspace'
 import { chime, enableAudio } from './utils/audio'
 import { candleKey, mergeCandles, mergeQuotes } from './utils/marketUpdates'
 
-const initialSettings: Settings = { proxy_url: 'http://127.0.0.1:7890', finnhub_api_key: '', data_source: 'auto', refresh_interval_sec: 3, color_scheme: 'us', hsbc_commission_min: 18, hsbc_trade25_enabled: false, hsbc_trade25_remaining_usd: 32000 }
+const initialSettings: Settings = { proxy_url: 'http://127.0.0.1:7890', finnhub_api_key: '', alpaca_api_key: '', alpaca_api_secret: '', data_source: 'auto', refresh_interval_sec: 3, color_scheme: 'us', time_zone: 'et', hsbc_commission_min: 18, hsbc_trade25_enabled: false, hsbc_trade25_remaining_usd: 32000 }
 const encoded = encodeURIComponent
 
 export default function App() {
@@ -17,6 +17,7 @@ export default function App() {
   const [quotes, setQuotes] = useState<Record<string, Quote>>({}), [selected, setSelected] = useState('AAPL')
   const [interval, setInterval] = useState<Interval>('5m')
   const [candleCache, setCandleCache] = useState<Record<string, CandleSeries>>({}), [chartError, setChartError] = useState<{ key: string; message: string }>()
+  const [prediction, setPrediction] = useState<CrossPrediction | null>(null)
   const [connected, setConnected] = useState(false), [toast, setToast] = useState(''), [bootError, setBootError] = useState(''), [reload, setReload] = useState(0)
   const [hits, setHits] = useState<AlertEvent[]>([]), [sound, setSound] = useState(false), [switching, setSwitching] = useState(false)
   const toastTimer = useRef(0), lastWs = useRef(0), sourceMode = useRef(settings.data_source)
@@ -74,7 +75,7 @@ export default function App() {
   const symbols = useMemo(() => watched ? watchSymbols : [selected, ...watchSymbols], [selected, watched, watchSymbols])
   const selectedAlerts = useMemo(() => alerts.filter(item => item.symbol === selected), [alerts, selected])
   const key = candleKey({ symbol: selected, interval })
-  const { proxy_url, finnhub_api_key, data_source, refresh_interval_sec } = settings
+  const { proxy_url, finnhub_api_key, alpaca_api_key, alpaca_api_secret, data_source, refresh_interval_sec } = settings
   useEffect(() => {
     if (!loaded) return
     const controller = new AbortController(), signal = controller.signal
@@ -96,38 +97,43 @@ export default function App() {
     }
     void refresh()
     return () => { controller.abort(); clearTimeout(timer) }
-  }, [loaded, connected, selected, watched, symbols, proxy_url, finnhub_api_key, data_source, refresh_interval_sec])
+  }, [loaded, connected, selected, watched, symbols, proxy_url, finnhub_api_key, alpaca_api_key, alpaca_api_secret, data_source, refresh_interval_sec])
 
   useEffect(() => {
     if (!loaded) return
-    const controller = new AbortController(), signal = controller.signal
+    const controller = new AbortController(), signalAbort = controller.signal
     let timer = 0
     setChartError(undefined)
     async function refresh() {
       try {
-        const next = await api<CandleSeries>(`/candles/${encoded(selected)}?interval=${interval}`, 'GET', undefined, signal)
-        if (!signal.aborted && sourceMode.current === data_source && candleKey(next) === key) {
+        const higherTf = interval === '1d' ? '' : '&higher_tf=1d'
+        const [next, signal] = await Promise.all([
+          api<CandleSeries>(`/candles/${encoded(selected)}?interval=${interval}`, 'GET', undefined, signalAbort),
+          api<CrossPrediction>(`/signals/${encoded(selected)}?interval=${interval}${higherTf}`, 'GET', undefined, signalAbort).catch(() => null),
+        ])
+        if (!signalAbort.aborted && sourceMode.current === data_source && candleKey(next) === key) {
           setCandleCache(current => mergeCandles(current, next, data_source))
+          setPrediction(signal)
           setChartError(undefined)
         }
-      } catch (error) { if (!signal.aborted) setChartError({ key, message: errorText(error) }) }
-      finally { if (!signal.aborted) timer = window.setTimeout(refresh, Math.max(5, refresh_interval_sec) * 1000) }
+      } catch (error) { if (!signalAbort.aborted) setChartError({ key, message: errorText(error) }) }
+      finally { if (!signalAbort.aborted) timer = window.setTimeout(refresh, Math.max(5, refresh_interval_sec) * 1000) }
     }
     void refresh()
     return () => { controller.abort(); clearTimeout(timer) }
-  }, [loaded, selected, interval, key, proxy_url, finnhub_api_key, data_source, refresh_interval_sec])
+  }, [loaded, selected, interval, key, proxy_url, finnhub_api_key, alpaca_api_key, alpaca_api_secret, data_source, refresh_interval_sec])
 
   const saveSettings = useCallback(async (next: Settings) => {
     const saved = await api<Settings>('/settings', 'PUT', next)
     const oldMode = sourceMode.current
     sourceMode.current = saved.data_source
-    if (saved.proxy_url !== proxy_url || saved.finnhub_api_key !== finnhub_api_key || saved.data_source !== oldMode) lastWs.current = 0
+    if (saved.proxy_url !== proxy_url || saved.finnhub_api_key !== finnhub_api_key || saved.alpaca_api_key !== alpaca_api_key || saved.alpaca_api_secret !== alpaca_api_secret || saved.data_source !== oldMode) lastWs.current = 0
     // Only an explicit switch into or out of demo mode clears the visible feed.
     if ((oldMode === 'mock') !== (saved.data_source === 'mock')) {
       setQuotes({}); setCandleCache({})
     }
     setSettings(saved); notify('设置已保存')
-  }, [proxy_url, finnhub_api_key, notify])
+  }, [proxy_url, finnhub_api_key, alpaca_api_key, alpaca_api_secret, notify])
   async function toggleColors() {
     setSwitching(true)
     try { await saveSettings({ ...settings, color_scheme: settings.color_scheme === 'us' ? 'cn' : 'us' }) }
@@ -183,8 +189,8 @@ export default function App() {
   return <div className="min-h-screen" data-scheme={settings.color_scheme}>
     <header className="terminal-header">
       <div className="flex items-center gap-2.5"><div className="terminal-mark"><TrendingUp size={19} /></div><div><h1 className="text-sm font-semibold tracking-wide text-slate-100">美股看盘 · 汇丰香港</h1><p className="text-[10px] tracking-wider text-slate-400">双工作区 A / B · US MARKET TERMINAL</p></div></div>
-      <div className="flex items-center gap-2"><SourceBadge source={source} /><span className="connection-status" title="WebSocket 连接状态"><i className={`h-1.5 w-1.5 rounded-full ${connected ? 'bg-emerald-400' : 'bg-slate-500'}`} />{connected ? '推送已连接' : '推送未连接'}</span></div>
-      <div className="ml-auto flex flex-wrap gap-1.5">
+      <div className="flex items-center gap-2"><SourceBadge source={source} /><span className="connection-status" title="WebSocket 连接状态"><i className={`h-1.5 w-1.5 rounded-full ${connected ? 'bg-[#30d158] shadow-[0_0_8px_rgba(48,209,88,0.7)]' : 'bg-slate-500'}`} />{connected ? '推送已连接' : '推送未连接'}</span></div>
+      <div className="ml-auto flex flex-wrap gap-2">
         <button className="button" aria-pressed={sound} onClick={async () => {
           try { await enableAudio(); setSound(true); chime('timer'); notify('提示音已启用') }
           catch { notify('浏览器未允许播放提示音') }
@@ -194,18 +200,18 @@ export default function App() {
         <button className="button" disabled={!loaded || switching} onClick={() => setShowSettings(true)}><Settings2 size={15} /> 设置</button>
       </div>
     </header>
-    {latest && <div role="alert" className="flex items-center gap-2 border-b border-amber-400/40 bg-amber-400/15 px-4 py-2 text-sm text-amber-200"><BellRing size={17} /> <span className="flex-1">{latest.quote.symbol} 预警触发：最新 ${fmt(latest.quote.price)} {latest.alert.condition === 'above' ? '≥' : '≤'} ${fmt(latest.alert.target_price, 4)} · {sourceNames[latest.quote.source]}{latest.alert.note && ` · ${latest.alert.note}`}{hits.length > 1 && `（另有 ${hits.length - 1} 条）`}</span><button className="icon" onClick={() => setHits(current => current.slice(1))} aria-label="关闭当前预警横幅"><X size={17} /></button></div>}
+    {latest && <div role="alert" className="apple-alert-banner"><BellRing size={17} className="shrink-0 text-amber-300" /> <span className="flex-1">{latest.quote.symbol} 预警触发：最新 ${fmt(latest.quote.price)} {latest.alert.condition === 'above' ? '≥' : '≤'} ${fmt(latest.alert.target_price, 4)} · {sourceNames[latest.quote.source]}{latest.alert.note && ` · ${latest.alert.note}`}{hits.length > 1 && `（另有 ${hits.length - 1} 条）`}</span><button className="icon" onClick={() => setHits(current => current.slice(1))} aria-label="关闭当前预警横幅"><X size={17} /></button></div>}
     {!loaded ? <div className="p-6 text-sm text-slate-300">{bootError ? <><p role="alert">无法连接本地服务：{bootError}</p><button className="button mt-3" onClick={() => setReload(current => current + 1)}>重试</button></> : '正在连接本地看盘服务…'}</div> :
-      <main className="workspace mx-auto grid max-w-[1920px] gap-3.5 p-3.5">
+      <main className="workspace mx-auto grid max-w-[1920px] gap-4 p-4">
         <Watchlist items={items} selected={selected} quotes={quotes} select={setSelected} add={addSymbol} remove={removeSymbol} />
-        <div className="market min-w-0 space-y-3.5">
-          <Snapshot quote={quote} symbol={selected} />
-          <StockChart series={candleCache[key] ?? null} interval={interval} setInterval={setInterval} scheme={settings.color_scheme} error={chartError?.key === key ? chartError.message : ''} />
+        <div className="market min-w-0 space-y-4">
+          <Snapshot quote={quote} symbol={selected} timeZone={settings.time_zone} prediction={prediction} />
+          <StockChart series={candleCache[key] ?? null} interval={interval} setInterval={setInterval} scheme={settings.color_scheme} timeZone={settings.time_zone} triggerPrice={prediction && prediction.signal_type !== 'NEUTRAL' ? prediction.trigger_price : null} error={chartError?.key === key ? chartError.message : ''} />
           <AlertsPanel key={selected} symbol={selected} alerts={selectedAlerts} add={addAlert} reset={resetAlert} remove={removeAlert} />
         </div>
         <TradingWorkspace symbol={selected} quote={tradingQuote} commission={settings.hsbc_commission_min} trade25Enabled={settings.hsbc_trade25_enabled} trade25RemainingUsd={settings.hsbc_trade25_remaining_usd} plans={plans} notify={notify} save={savePlan} remove={removePlan} />
       </main>}
     {showSettings && <SettingsModal settings={settings} close={closeSettings} save={saveSettings} />}
-    {toast && <div role="status" className="fixed bottom-4 right-4 z-20 max-w-[calc(100vw-2rem)] rounded-lg border border-sky-400/40 bg-slate-900 px-4 py-3 text-sm text-sky-100 shadow-xl">{toast}</div>}
+    {toast && <div role="status" className="apple-toast">{toast}</div>}
   </div>
 }

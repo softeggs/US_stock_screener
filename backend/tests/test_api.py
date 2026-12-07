@@ -24,10 +24,12 @@ def test_health_and_settings(tmp_path: Path) -> None:
     with TestClient(create_app(tmp_path)) as client:
         assert client.get('/api/health').json() == {'status': 'ok'}
         defaults = client.get('/api/settings').json()
-        assert defaults == {'proxy_url': 'http://127.0.0.1:7890', 'finnhub_api_key': '', 'data_source': 'auto',
-                            'refresh_interval_sec': 3, 'color_scheme': 'us', 'hsbc_commission_min': 18.0,
+        assert defaults == {'proxy_url': 'http://127.0.0.1:7890', 'finnhub_api_key': '',
+                            'alpaca_api_key': '', 'alpaca_api_secret': '', 'data_source': 'auto',
+                            'refresh_interval_sec': 3, 'color_scheme': 'us', 'time_zone': 'et', 'hsbc_commission_min': 18.0,
                             'hsbc_trade25_enabled': False, 'hsbc_trade25_remaining_usd': 32000.0}
-        saved = {**defaults, 'proxy_url': '', 'finnhub_api_key': 'local-key', 'color_scheme': 'cn',
+        saved = {**defaults, 'proxy_url': '', 'finnhub_api_key': 'local-key', 'alpaca_api_key': 'ak', 'alpaca_api_secret': 'as',
+                 'color_scheme': 'cn', 'time_zone': 'cn',
                  'hsbc_trade25_enabled': True, 'hsbc_trade25_remaining_usd': 12300.0}
         assert client.put('/api/settings', json=saved).json() == saved
         assert client.put('/api/settings', json={**saved, 'refresh_interval_sec': 0}).status_code == 422
@@ -108,6 +110,21 @@ def test_upstream_priority_and_fallback(api: TestClient, monkeypatch: pytest.Mon
     def upstream(request: httpx.Request) -> httpx.Response:
         if unavailable:
             return httpx.Response(503)
+        if request.url.host == 'data.alpaca.markets':
+            assert request.headers['APCA-API-KEY-ID'] == 'alp-key'
+            assert request.headers['APCA-API-SECRET-KEY'] == 'alp-sec'
+            if '/snapshots' in request.url.path:
+                return httpx.Response(200, json={'AAPL': {
+                    'latestTrade': {'p': 205.5, 't': '2026-12-04T15:00:00Z'},
+                    'latestQuote': {'bp': 205.4, 'bs': 300, 'ap': 205.6, 'as': 200, 't': '2026-12-04T15:00:00Z'},
+                    'dailyBar': {'o': 201.0, 'h': 206.0, 'l': 200.5, 'c': 205.5, 'v': 1500000},
+                    'prevDailyBar': {'c': 200.0},
+                }})
+            if '/bars' in request.url.path:
+                return httpx.Response(200, json={'bars': [
+                    {'t': '2026-12-04T14:55:00Z', 'o': 204.0, 'h': 205.0, 'l': 203.5, 'c': 204.8, 'v': 12000},
+                    {'t': '2026-12-04T15:00:00Z', 'o': 204.8, 'h': 206.0, 'l': 204.5, 'c': 205.5, 'v': 18000},
+                ]})
         if request.url.host == 'finnhub.io':
             assert request.headers['X-Finnhub-Token'] == 'test'
             return httpx.Response(200, json={'c': 202, 'pc': 198, 't': NOW})
@@ -132,3 +149,25 @@ def test_upstream_priority_and_fallback(api: TestClient, monkeypatch: pytest.Mon
     assert api.get('/api/quote/MSFT').json()['source'] == 'mock'
     assert api.get('/api/candles/MSFT').json()['source'] == 'mock'
     assert not api.post('/api/settings/test-proxy', json={'proxy_url': ''}).json()['ok']
+    unavailable = False
+    api.put('/api/settings', json={**config, 'data_source': 'alpaca', 'alpaca_api_key': 'alp-key', 'alpaca_api_secret': 'alp-sec'})
+    alpaca_q = api.get('/api/quotes?symbols=AAPL').json()[0]
+    assert (alpaca_q['source'], alpaca_q['price'], alpaca_q['bid'], alpaca_q['ask'], alpaca_q['spread']) == ('alpaca', 205.5, 205.4, 205.6, 0.2)
+    assert api.get('/api/candles/AAPL').json()['source'] == 'alpaca'
+
+
+def test_cross_predictor_endpoints(api: TestClient) -> None:
+    signal = api.get('/api/signals/AAPL?interval=1h&higher_tf=1d').json()
+    assert signal['symbol'] == 'AAPL'
+    assert signal['interval'] == '1h'
+    assert 0 <= signal['confidence'] <= 100
+
+    candles = [
+        {'time': NOW + i * 3600, 'open': 98.0, 'high': 99.0, 'low': 97.5, 'close': 98.0 + (i - 29) * 0.4 if i >= 29 else 98.0, 'volume': 1_200_000}
+        for i in range(34)
+    ]
+    res = api.post('/api/signals/predict', json={'symbol': 'SNDK', 'interval': '1h', 'candles': candles})
+    assert res.status_code == 200
+    body = res.json()
+    assert body['symbol'] == 'SNDK'
+    assert body['trigger_price'] is not None

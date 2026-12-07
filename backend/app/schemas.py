@@ -11,7 +11,7 @@ def normalize_symbol(value: object) -> object:
 
 Symbol = Annotated[str, StringConstraints(pattern=r"^[A-Z0-9][A-Z0-9.^=\-]{0,14}$"), BeforeValidator(normalize_symbol)]
 Interval = Literal['1m', '5m', '15m', '1h', '1d']
-Source = Literal['yahoo', 'finnhub', 'mock']
+Source = Literal['alpaca', 'yahoo', 'finnhub', 'mock']
 PositivePrice = Annotated[float, Field(gt=0, allow_inf_nan=False)]
 
 
@@ -20,9 +20,12 @@ class AppSettings(BaseModel):
 
     proxy_url: str = 'http://127.0.0.1:7890'
     finnhub_api_key: str = ''
-    data_source: Literal['auto', 'yahoo', 'finnhub', 'mock'] = 'auto'
+    alpaca_api_key: str = ''
+    alpaca_api_secret: str = ''
+    data_source: Literal['auto', 'alpaca', 'yahoo', 'finnhub', 'mock'] = 'auto'
     refresh_interval_sec: int = Field(default=3, ge=1, le=300)
     color_scheme: Literal['us', 'cn'] = 'us'
+    time_zone: Literal['et', 'cn'] = 'et'
     hsbc_commission_min: float = Field(default=18.0, ge=0, allow_inf_nan=False)
     hsbc_trade25_enabled: bool = False
     hsbc_trade25_remaining_usd: float = Field(default=32000.0, ge=0, allow_inf_nan=False)
@@ -41,7 +44,7 @@ class AppSettings(BaseModel):
             raise ValueError('请输入有效的 HTTP(S) 代理地址，或留空直连')
         return value
 
-    @field_validator('finnhub_api_key')
+    @field_validator('finnhub_api_key', 'alpaca_api_key', 'alpaca_api_secret')
     @classmethod
     def trim_key(cls, value: str) -> str:
         return value.strip()
@@ -137,3 +140,56 @@ class AlertEvent(BaseModel):
 class QuoteUpdate(BaseModel):
     quotes: list[QuoteData]
     alerts: list[AlertEvent]
+
+
+SignalType = Literal[
+    'PRE_GOLDEN_CROSS',
+    'PRE_DEATH_CROSS',
+    'GOLDEN_CONFIRMED',
+    'DEATH_CONFIRMED',
+    'CHOP_INVALID',
+    'NEUTRAL',
+]
+SignalQuality = Literal['HIGH', 'MEDIUM', 'LOW_TRAP']
+
+
+class CrossPredictorConfig(BaseModel):
+    fast_period: int = Field(default=5, ge=2, le=60)
+    slow_period: int = Field(default=20, ge=5, le=250)
+    lookback_chop: int = Field(default=20, ge=5, le=100)
+    max_est_bars: int = Field(default=3, ge=1, le=20)
+
+    @field_validator('slow_period')
+    @classmethod
+    def check_periods(cls, value: int, info: object) -> int:
+        data = getattr(info, 'data', {}) or {}
+        fast = data.get('fast_period', 5)
+        if value <= fast:
+            raise ValueError('slow_period 必须大于 fast_period')
+        return value
+
+
+class CrossPredictRequest(BaseModel):
+    symbol: Symbol
+    interval: Interval = '1h'
+    candles: list[Candle]
+    config: CrossPredictorConfig = Field(default_factory=CrossPredictorConfig)
+    higher_tf_candles: list[Candle] | None = None
+
+
+class CrossPredictionResult(BaseModel):
+    symbol: Symbol
+    interval: Interval
+    signal_type: SignalType
+    quality: SignalQuality
+    confidence: int = Field(ge=0, le=100)
+    current_price: float
+    ma_fast: float | None = None
+    ma_slow: float | None = None
+    trigger_price: float | None = None
+    distance_pct: float | None = None
+    est_bars: float | None = None
+    deduction_slow: float | None = None
+    vol_ratio: float | None = None
+    warnings: list[str] = Field(default_factory=list)
+    reasons: list[str] = Field(default_factory=list)
