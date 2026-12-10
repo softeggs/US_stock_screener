@@ -5,3 +5,4 @@ yfinance>=0.2,<2
 websockets>=14,<17
 pydantic>=2.10,<3
 pytest>=8,<10
+mcp>=1.9,<2

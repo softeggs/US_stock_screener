@@ -3,7 +3,10 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
-from .schemas import AlertCreate, AlertEvent, AlertItem, QuoteData, TradePlanCreate, TradePlanItem, WatchlistItem
+from .schemas import (
+    AlertCreate, AlertEvent, AlertItem, PositionItem, PositionUpsert, QuoteData,
+    TradePlanCreate, TradePlanItem, WatchlistItem,
+)
 
 DEFAULT_SYMBOLS = ('AAPL', 'NVDA', 'MSFT', 'TSLA', 'QQQ', 'SPY')
 
@@ -39,6 +42,15 @@ class Storage:
                     order_type TEXT NOT NULL CHECK(order_type IN ('LIMIT','MARKET')),
                     price REAL NOT NULL, shares INTEGER NOT NULL, stop_loss REAL, take_profit REAL,
                     note TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+                );
+                CREATE TABLE IF NOT EXISTS positions (
+                    symbol TEXT PRIMARY KEY,
+                    shares REAL NOT NULL,
+                    available_shares REAL NOT NULL,
+                    avg_cost REAL NOT NULL,
+                    source TEXT NOT NULL DEFAULT 'manual',
+                    note TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
                 );
             ''')
             # 用户主动清空自选后不应被下一次启动重新填满。
@@ -105,3 +117,65 @@ class Storage:
     def delete_plan(self, plan_id: int) -> bool:
         with self.connect() as db:
             return db.execute('DELETE FROM trade_plans WHERE id = ?', (plan_id,)).rowcount > 0
+
+    def positions(self) -> list[PositionItem]:
+        with self.connect() as db:
+            return [PositionItem(**dict(row)) for row in db.execute('SELECT * FROM positions ORDER BY symbol ASC')]
+
+    def position(self, symbol: str) -> PositionItem | None:
+        with self.connect() as db:
+            row = db.execute('SELECT * FROM positions WHERE symbol = ?', (symbol.strip().upper(),)).fetchone()
+            return PositionItem(**dict(row)) if row else None
+
+    def upsert_position(self, item: PositionUpsert) -> PositionItem:
+        available = item.shares if item.available_shares is None else item.available_shares
+        payload = {
+            'symbol': item.symbol,
+            'shares': item.shares,
+            'available_shares': available,
+            'avg_cost': item.avg_cost,
+            'source': item.source,
+            'note': item.note,
+        }
+        with self.connect() as db:
+            row = db.execute('''
+                INSERT INTO positions(symbol, shares, available_shares, avg_cost, source, note, updated_at)
+                VALUES (:symbol, :shares, :available_shares, :avg_cost, :source, :note, strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+                ON CONFLICT(symbol) DO UPDATE SET
+                    shares = excluded.shares,
+                    available_shares = excluded.available_shares,
+                    avg_cost = excluded.avg_cost,
+                    source = excluded.source,
+                    note = excluded.note,
+                    updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+                RETURNING *
+            ''', payload).fetchone()
+            return PositionItem(**dict(row))
+
+    def sync_positions(self, items: list[PositionUpsert], replace_all: bool = True) -> list[PositionItem]:
+        with self.connect() as db:
+            if replace_all:
+                keep = [item.symbol for item in items]
+                if keep:
+                    placeholders = ','.join('?' for _ in keep)
+                    db.execute(f'DELETE FROM positions WHERE symbol NOT IN ({placeholders})', keep)
+                else:
+                    db.execute('DELETE FROM positions')
+            for item in items:
+                available = item.shares if item.available_shares is None else item.available_shares
+                db.execute('''
+                    INSERT INTO positions(symbol, shares, available_shares, avg_cost, source, note, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+                    ON CONFLICT(symbol) DO UPDATE SET
+                        shares = excluded.shares,
+                        available_shares = excluded.available_shares,
+                        avg_cost = excluded.avg_cost,
+                        source = excluded.source,
+                        note = excluded.note,
+                        updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+                ''', (item.symbol, item.shares, available, item.avg_cost, item.source, item.note))
+            return [PositionItem(**dict(row)) for row in db.execute('SELECT * FROM positions ORDER BY symbol ASC')]
+
+    def delete_position(self, symbol: str) -> bool:
+        with self.connect() as db:
+            return db.execute('DELETE FROM positions WHERE symbol = ?', (symbol.strip().upper(),)).rowcount > 0

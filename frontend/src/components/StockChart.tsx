@@ -29,7 +29,9 @@ const chartDates = {
 
 interface Props {
   series: CandleSeries | null; interval: Interval; setInterval: (value: Interval) => void;
-  scheme: Settings['color_scheme']; timeZone?: TimeZoneMode; triggerPrice?: number | null; error: string;
+  scheme: Settings['color_scheme']; timeZone?: TimeZoneMode; triggerPrice?: number | null;
+  costPrice?: number | null;
+  onIndicatorsChange?: (items: string[]) => void; error: string;
 }
 
 function createHoverStore() {
@@ -90,6 +92,7 @@ interface Binding {
   remove(): void
   tint?(colors: Colors): void
   setTrigger?(price?: number | null): void
+  setCost?(price?: number | null): void
   colored?: boolean
 }
 
@@ -120,6 +123,7 @@ function createBindings(chart: IChartApi, kind: PaneKind, shown: ReadonlySet<Tog
     factories.set('price', () => {
       const api = chart.addCandlestickSeries({ borderVisible: false })
       let triggerLine: IPriceLine | null = null
+      let costLine: IPriceLine | null = null
       return {
         ...bind(api, bar => ({ time: stamp(bar.time), open: bar.open, high: bar.high, low: bar.low, close: bar.close }), () => chart.removeSeries(api)),
         tint: ({ up, down }) => api.applyOptions({ upColor: up, downColor: down, wickUpColor: up, wickDownColor: down }),
@@ -133,6 +137,19 @@ function createBindings(chart: IChartApi, kind: PaneKind, shown: ReadonlySet<Tog
               lineStyle: LineStyle.Dashed,
               axisLabelVisible: true,
               title: '临界交叉',
+            })
+          }
+        },
+        setCost: (price) => {
+          if (costLine) { api.removePriceLine(costLine); costLine = null }
+          if (price != null && Number.isFinite(price) && price > 0) {
+            costLine = api.createPriceLine({
+              price,
+              color: '#f59e0b',
+              lineWidth: 1,
+              lineStyle: LineStyle.Dashed,
+              axisLabelVisible: true,
+              title: '持仓成本',
             })
           }
         },
@@ -233,7 +250,7 @@ function initialRange(length: number): LogicalRange {
   return { from: Math.max(0, length - 100), to: length + 2 } as LogicalRange
 }
 
-export default memo(function StockChart({ series, interval, setInterval, scheme, timeZone = 'et', triggerPrice, error }: Props) {
+export default memo(function StockChart({ series, interval, setInterval, scheme, timeZone = 'et', triggerPrice, costPrice, onIndicatorsChange, error }: Props) {
   const [shown, setShown] = useState<ReadonlySet<Toggle>>(() => new Set(['MA5', 'MA20', '成交量', 'MACD']))
   const [hover] = useState(createHoverStore)
   const [panes] = useState(() => new Map<PaneKind, Pane>())
@@ -297,9 +314,18 @@ export default memo(function StockChart({ series, interval, setInterval, scheme,
       }
       panes.forEach(pane => setRange(pane, target))
     }
-    panes.get('price')?.bindings.get('price')?.setTrigger?.(candles.length ? triggerPrice : null)
+    const lastClose = candles.at(-1)?.close ?? 0
+    const visibleTrigger =
+      candles.length &&
+      triggerPrice != null &&
+      lastClose > 0 &&
+      Math.abs(triggerPrice - lastClose) / lastClose <= 0.12
+        ? triggerPrice
+        : null
+    panes.get('price')?.bindings.get('price')?.setTrigger?.(visibleTrigger)
+    panes.get('price')?.bindings.get('price')?.setCost?.(candles.length ? costPrice : null)
     previous.current = { key, candles, scheme }
-  }, [candles, hover, interval, key, panes, scheme, showMACD, showRSI, shown, source, timeZone, triggerPrice, values])
+  }, [candles, costPrice, hover, interval, key, panes, scheme, showMACD, showRSI, shown, source, timeZone, triggerPrice, values])
 
   return <section className="panel chart-panel overflow-hidden">
     <div className="panel-title"><ChartCandlestick size={16} /> K 线图 <span className="ml-auto text-xs font-normal text-slate-400">{source ? sourceNames[source] : '等待数据'} · {timeZones[timeZone].label}</span></div>
@@ -321,6 +347,7 @@ export default memo(function StockChart({ series, interval, setInterval, scheme,
               const next = new Set(current)
               if (next.has(toggle)) next.delete(toggle)
               else next.add(toggle)
+              onIndicatorsChange?.([...next])
               return next
             })} />
             {lineColor && <i className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: lineColor }} />}

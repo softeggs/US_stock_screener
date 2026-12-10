@@ -193,3 +193,75 @@ class CrossPredictionResult(BaseModel):
     vol_ratio: float | None = None
     warnings: list[str] = Field(default_factory=list)
     reasons: list[str] = Field(default_factory=list)
+
+
+class ActiveViewState(BaseModel):
+    symbol: Symbol = 'AAPL'
+    interval: Interval = '5m'
+    indicators: list[str] = Field(default_factory=lambda: ['MA5', 'MA20', '成交量', 'MACD'])
+    updated_at: datetime | None = None
+
+
+PositionSource = Literal['manual', 'paste', 'hsbc_sync']
+NonNegativeFloat = Annotated[float, Field(ge=0, allow_inf_nan=False)]
+
+
+class PositionUpsert(BaseModel):
+    symbol: Symbol
+    shares: PositivePrice
+    available_shares: NonNegativeFloat | None = None
+    avg_cost: PositivePrice
+    source: PositionSource = 'manual'
+    note: str = Field(default='', max_length=500)
+
+    @field_validator('available_shares')
+    @classmethod
+    def check_available(cls, value: float | None, info: object) -> float | None:
+        if value is None:
+            return None
+        data = getattr(info, 'data', {}) or {}
+        shares = data.get('shares')
+        if shares is not None and value > shares + 1e-9:
+            raise ValueError('可交易股数不能大于总持仓股数')
+        return value
+
+
+class PositionItem(BaseModel):
+    symbol: Symbol
+    shares: PositivePrice
+    available_shares: NonNegativeFloat
+    avg_cost: PositivePrice
+    source: PositionSource = 'manual'
+    note: str = Field(default='', max_length=500)
+    updated_at: datetime
+
+
+class PositionSyncRequest(BaseModel):
+    positions: list[PositionUpsert]
+    replace_all: bool = True
+    auto_watch: bool = True
+
+
+class PositionSyncResponse(BaseModel):
+    synced: int
+    positions: list[PositionItem]
+    synced_at: datetime
+
+
+class PositionParseRequest(BaseModel):
+    raw_text: str = Field(min_length=1, max_length=50_000)
+
+
+class PositionParseCandidate(BaseModel):
+    symbol: Symbol
+    shares: PositivePrice
+    available_shares: NonNegativeFloat
+    avg_cost: PositivePrice
+    current_price: float | None = None
+    market_value: float | None = None
+    unrealized_pnl: float | None = None
+
+
+class PositionParseResponse(BaseModel):
+    items: list[PositionParseCandidate]
+    warnings: list[str] = Field(default_factory=list)

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AudioLines, BellRing, ExternalLink, Settings2, TrendingUp, X } from 'lucide-react'
-import { api, errorText, fmt, sourceNames, type AlertDraft, type AlertEvent, type AlertItem, type CandleSeries, type CrossPrediction, type Interval, type Plan, type PlanDraft, type Quote, type QuoteUpdate, type Settings, type WatchlistItem } from './api'
+import { api, errorText, fmt, sourceNames, type AlertDraft, type AlertEvent, type AlertItem, type CandleSeries, type CrossPrediction, type Interval, type Plan, type PlanDraft, type Position, type Quote, type QuoteUpdate, type Settings, type WatchlistItem } from './api'
 import { AlertsPanel, Snapshot, SourceBadge, Watchlist } from './components/MarketPanels'
 import SettingsModal from './components/SettingsModal'
 import StockChart from './components/StockChart'
@@ -14,8 +14,10 @@ const encoded = encodeURIComponent
 export default function App() {
   const [settings, setSettings] = useState(initialSettings), [loaded, setLoaded] = useState(false), [showSettings, setShowSettings] = useState(false)
   const [items, setItems] = useState<WatchlistItem[]>([]), [alerts, setAlerts] = useState<AlertItem[]>([]), [plans, setPlans] = useState<Plan[]>([])
+  const [positions, setPositions] = useState<Position[]>([])
   const [quotes, setQuotes] = useState<Record<string, Quote>>({}), [selected, setSelected] = useState('AAPL')
   const [interval, setInterval] = useState<Interval>('5m')
+  const [indicators, setIndicators] = useState<string[]>(['MA5', 'MA20', '成交量', 'MACD'])
   const [candleCache, setCandleCache] = useState<Record<string, CandleSeries>>({}), [chartError, setChartError] = useState<{ key: string; message: string }>()
   const [prediction, setPrediction] = useState<CrossPrediction | null>(null)
   const [connected, setConnected] = useState(false), [toast, setToast] = useState(''), [bootError, setBootError] = useState(''), [reload, setReload] = useState(0)
@@ -33,10 +35,11 @@ export default function App() {
     Promise.all([
       api<Settings>('/settings', 'GET', undefined, signal), api<WatchlistItem[]>('/watchlist', 'GET', undefined, signal),
       api<AlertItem[]>('/alerts', 'GET', undefined, signal), api<Plan[]>('/trade-plans', 'GET', undefined, signal),
-    ]).then(([config, watch, alertList, planList]) => {
+      api<Position[]>('/positions', 'GET', undefined, signal),
+    ]).then(([config, watch, alertList, planList, positionList]) => {
       if (signal.aborted) return
       sourceMode.current = config.data_source
-      setSettings(config); setItems(watch); setSelected(watch[0]?.symbol ?? 'AAPL'); setAlerts(alertList); setPlans(planList); setLoaded(true)
+      setSettings(config); setItems(watch); setSelected(watch[0]?.symbol ?? 'AAPL'); setAlerts(alertList); setPlans(planList); setPositions(positionList); setLoaded(true)
     }).catch(error => { if (!signal.aborted) setBootError(errorText(error)) })
     return () => controller.abort()
   }, [reload])
@@ -71,9 +74,11 @@ export default function App() {
   }, [loaded])
 
   const watchSymbols = useMemo(() => items.map(item => item.symbol), [items])
+  const positionSymbols = useMemo(() => positions.map(item => item.symbol), [positions])
   const watched = watchSymbols.includes(selected)
-  const symbols = useMemo(() => watched ? watchSymbols : [selected, ...watchSymbols], [selected, watched, watchSymbols])
+  const symbols = useMemo(() => Array.from(new Set([selected, ...watchSymbols, ...positionSymbols])), [selected, watchSymbols, positionSymbols])
   const selectedAlerts = useMemo(() => alerts.filter(item => item.symbol === selected), [alerts, selected])
+  const selectedPosition = useMemo(() => positions.find(item => item.symbol === selected), [positions, selected])
   const key = candleKey({ symbol: selected, interval })
   const { proxy_url, finnhub_api_key, alpaca_api_key, alpaca_api_secret, data_source, refresh_interval_sec } = settings
   useEffect(() => {
@@ -122,6 +127,39 @@ export default function App() {
     void refresh()
     return () => { controller.abort(); clearTimeout(timer) }
   }, [loaded, selected, interval, key, proxy_url, finnhub_api_key, alpaca_api_key, alpaca_api_secret, data_source, refresh_interval_sec])
+
+  useEffect(() => {
+    if (!loaded) return
+    const controller = new AbortController()
+    const timer = window.setTimeout(() => {
+      void api('/view-state', 'PUT', { symbol: selected, interval, indicators }, controller.signal).catch(() => undefined)
+    }, 150)
+    return () => { controller.abort(); clearTimeout(timer) }
+  }, [loaded, selected, interval, indicators])
+
+  // 当用户在右侧汇丰网页点击油猴脚本同步持仓后，切回本窗口或定时轮询时自动拉取最新持仓与自选。
+  const refreshPositions = useCallback(async () => {
+    try {
+      const [nextPositions, nextWatch] = await Promise.all([
+        api<Position[]>('/positions'),
+        api<WatchlistItem[]>('/watchlist'),
+      ])
+      setPositions(nextPositions)
+      setItems(nextWatch)
+    } catch { /* 静默等待下一次刷新 */ }
+  }, [])
+  useEffect(() => {
+    if (!loaded) return
+    const onFocus = () => { void refreshPositions() }
+    window.addEventListener('focus', onFocus)
+    const timer = window.setInterval(() => { void refreshPositions() }, 15_000)
+    return () => { window.removeEventListener('focus', onFocus); clearInterval(timer) }
+  }, [loaded, refreshPositions])
+  const handlePositionsChange = useCallback((next: Position[], message?: string) => {
+    setPositions(next)
+    void api<WatchlistItem[]>('/watchlist').then(setItems).catch(() => undefined)
+    if (message) notify(message)
+  }, [notify])
 
   const saveSettings = useCallback(async (next: Settings) => {
     const saved = await api<Settings>('/settings', 'PUT', next)
@@ -206,10 +244,10 @@ export default function App() {
         <Watchlist items={items} selected={selected} quotes={quotes} select={setSelected} add={addSymbol} remove={removeSymbol} />
         <div className="market min-w-0 space-y-4">
           <Snapshot quote={quote} symbol={selected} timeZone={settings.time_zone} prediction={prediction} />
-          <StockChart series={candleCache[key] ?? null} interval={interval} setInterval={setInterval} scheme={settings.color_scheme} timeZone={settings.time_zone} triggerPrice={prediction && prediction.signal_type !== 'NEUTRAL' ? prediction.trigger_price : null} error={chartError?.key === key ? chartError.message : ''} />
+          <StockChart series={candleCache[key] ?? null} interval={interval} setInterval={setInterval} scheme={settings.color_scheme} timeZone={settings.time_zone} triggerPrice={prediction && (prediction.signal_type === 'PRE_GOLDEN_CROSS' || prediction.signal_type === 'PRE_DEATH_CROSS') ? prediction.trigger_price : null} costPrice={selectedPosition?.avg_cost ?? null} onIndicatorsChange={setIndicators} error={chartError?.key === key ? chartError.message : ''} />
           <AlertsPanel key={selected} symbol={selected} alerts={selectedAlerts} add={addAlert} reset={resetAlert} remove={removeAlert} />
         </div>
-        <TradingWorkspace symbol={selected} quote={tradingQuote} commission={settings.hsbc_commission_min} trade25Enabled={settings.hsbc_trade25_enabled} trade25RemainingUsd={settings.hsbc_trade25_remaining_usd} plans={plans} notify={notify} save={savePlan} remove={removePlan} />
+        <TradingWorkspace symbol={selected} quote={tradingQuote} quotes={quotes} positions={positions} selectSymbol={setSelected} onPositionsChange={handlePositionsChange} onRefreshPositions={refreshPositions} commission={settings.hsbc_commission_min} trade25Enabled={settings.hsbc_trade25_enabled} trade25RemainingUsd={settings.hsbc_trade25_remaining_usd} plans={plans} notify={notify} save={savePlan} remove={removePlan} />
       </main>}
     {showSettings && <SettingsModal settings={settings} close={closeSettings} save={saveSettings} />}
     {toast && <div role="status" className="apple-toast">{toast}</div>}

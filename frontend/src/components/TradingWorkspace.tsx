@@ -1,7 +1,8 @@
 import { memo, useCallback, useEffect, useState } from 'react'
 import { Calculator, ClipboardCopy, ExternalLink, Landmark, ListChecks, Pause, Play, RotateCcw, Timer, Trash2 } from 'lucide-react'
-import { fmt, type Plan, type PlanDraft, type Quote } from '../api'
+import { fmt, type Plan, type PlanDraft, type Position, type Quote } from '../api'
 import { chime, enableAudio } from '../utils/audio'
+import PositionsPanel from './PositionsPanel'
 
 const CYCLE = 600_000
 const HSBC = 'https://www.hsbc.com.hk/zh-hk/'
@@ -148,8 +149,11 @@ const TradePlans = memo(function TradePlans({ plans, remove }: { plans: Plan[]; 
   </section>
 })
 
-export default memo(function TradingWorkspace({ symbol, quote, commission, trade25Enabled, trade25RemainingUsd, plans, notify, save, remove }: {
-  symbol: string; quote?: TradingQuote; commission: number; trade25Enabled: boolean; trade25RemainingUsd: number; plans: Plan[];
+export default memo(function TradingWorkspace({ symbol, quote, quotes, positions, selectSymbol, onPositionsChange, onRefreshPositions, commission, trade25Enabled, trade25RemainingUsd, plans, notify, save, remove }: {
+  symbol: string; quote?: TradingQuote; quotes: Record<string, Quote>; positions: Position[];
+  selectSymbol: (symbol: string) => void; onPositionsChange: (next: Position[], message?: string) => void;
+  onRefreshPositions: () => Promise<void>;
+  commission: number; trade25Enabled: boolean; trade25RemainingUsd: number; plans: Plan[];
   notify: (value: string) => void; save: (draft: PlanDraft) => Promise<void>; remove: (id: number) => void;
 }) {
   const copy = useCallback(async (value: string, label: string) => {
@@ -165,6 +169,7 @@ export default memo(function TradingWorkspace({ symbol, quote, commission, trade
         <a className="text-xs text-sky-300 hover:underline" href={HSBC} target="_blank" rel="noopener noreferrer">在新标签打开官网</a>
       </div>
     </section>
+    <PositionsPanel positions={positions} quotes={quotes} selected={symbol} select={selectSymbol} onChange={onPositionsChange} onRefresh={onRefreshPositions} notify={notify} />
     <SessionTimer />
     <CalculatorPanel key={symbol} symbol={symbol} quote={quote} commission={commission} trade25Enabled={trade25Enabled} trade25RemainingUsd={trade25RemainingUsd} save={save} copy={(value, label) => void copy(value, label)} />
     <TradePlans plans={plans} remove={remove} />

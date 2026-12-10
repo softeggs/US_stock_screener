@@ -43,3 +43,27 @@ npm run build
 ```
 
 后端测试使用隔离 SQLite/设置文件、冻结模拟时钟及模拟上游响应，不需要代理或真实 Key。Vite 构建包含 `tsc --noEmit`。
+
+## MCP AI 看盘协同
+
+看盘工具运行时内置了 MCP 服务，支持 AI 同步读取用户当前页面正在查看的股票、周期、已选指标，以及未选择的其他周期 K 线与金叉/死叉预测，方便新手实时问答讲解：
+
+- **Streamable HTTP 端点**：`http://127.0.0.1:8000/mcp`（随 `start.ps1` 自动启动）
+- **Stdio 本地桥接**（推荐用于 Antigravity / Claude Desktop / Cursor）：
+
+```json
+{
+  "mcpServers": {
+    "us-stock-screener": {
+      "command": "E:\\code\\US_stock_screener\\backend\\.venv\\Scripts\\python.exe",
+      "args": ["-m", "app.mcp_stdio"],
+      "env": {
+        "PYTHONPATH": "E:\\code\\US_stock_screener\\backend",
+        "SCREENER_API_BASE": "http://127.0.0.1:8000"
+      }
+    }
+  }
+}
+```
+
+提供 5 个只读工具：`screener_get_active_view`、`screener_get_full_analysis`、`screener_get_candles_and_indicators`、`screener_get_cross_prediction`、`screener_list_watchlist_overview`。

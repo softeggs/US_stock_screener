@@ -35,6 +35,21 @@ export interface CrossPrediction {
   distance_pct: number | null; est_bars: number | null; deduction_slow: number | null; vol_ratio: number | null;
   warnings: string[]; reasons: string[];
 }
+export type PositionSource = 'manual' | 'paste' | 'hsbc_sync'
+export interface PositionUpsert {
+  symbol: string; shares: number; available_shares?: number | null; avg_cost: number;
+  source?: PositionSource; note?: string;
+}
+export interface Position {
+  symbol: string; shares: number; available_shares: number; avg_cost: number;
+  source: PositionSource; note: string; updated_at: string;
+}
+export interface PositionParseCandidate {
+  symbol: string; shares: number; available_shares: number; avg_cost: number;
+  current_price: number | null; market_value: number | null; unrealized_pnl: number | null;
+}
+export interface PositionParseResponse { items: PositionParseCandidate[]; warnings: string[] }
+export interface PositionSyncResponse { synced: number; positions: Position[]; synced_at: string }
 
 export async function api<T>(path: string, method = 'GET', body?: object, signal?: AbortSignal): Promise<T> {
   const response = await fetch(`/api${path}`, {

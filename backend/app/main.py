@@ -1,8 +1,9 @@
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 from fastapi import FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -10,10 +11,13 @@ from pydantic import TypeAdapter, ValidationError
 
 from .config import DATA_DIR, SettingsStore
 from .cross_predictor import predict_cross
+from .hsbc_parser import parse_hsbc_positions
 from .market_data import MarketData, test_proxy
+from .mcp_server import ScreenerService, create_mcp_server
 from .schemas import (
-    AlertCreate, AlertItem, AppSettings, CandleSeries, CrossPredictionResult, CrossPredictorConfig,
-    CrossPredictRequest, Interval, ProxyTestRequest, ProxyTestResult,
+    ActiveViewState, AlertCreate, AlertItem, AppSettings, CandleSeries, CrossPredictionResult, CrossPredictorConfig,
+    CrossPredictRequest, Interval, PositionItem, PositionParseRequest, PositionParseResponse, PositionSyncRequest,
+    PositionSyncResponse, PositionUpsert, ProxyTestRequest, ProxyTestResult,
     QuoteData, QuoteUpdate, Symbol, TradePlanCreate, TradePlanItem, WatchlistItem,
 )
 from .storage import Storage
@@ -28,6 +32,10 @@ def create_app(data_dir: Path = DATA_DIR, clock: Callable[[], float] | None = No
     market = MarketData(clock) if clock else MarketData()
     subscribers: set[asyncio.Queue[str]] = set()
     active = asyncio.Event()
+    active_view = ActiveViewState()
+    screener_service = ScreenerService(settings, storage, market, lambda: active_view)
+    mcp_server = create_mcp_server(screener_service)
+    mcp_http_app = mcp_server.streamable_http_app()
 
     async def publish() -> None:
         while True:
@@ -35,12 +43,14 @@ def create_app(data_dir: Path = DATA_DIR, clock: Callable[[], float] | None = No
             config = settings.load()
             try:
                 watched = [item.symbol for item in storage.watchlist()]
-                # 预警可独立于自选，集中判定一次再广播，避免多个页面争抢同一触发事件。
-                symbols = list(dict.fromkeys([*watched, *(a.symbol for a in storage.alerts() if not a.triggered)]))
+                held = [item.symbol for item in storage.positions()]
+                broadcast_symbols = list(dict.fromkeys([*watched, *held]))
+                # 预警与持仓可独立于自选，集中拉取一次快照，确保所有监控标的都有实时报价。
+                symbols = list(dict.fromkeys([*broadcast_symbols, *(a.symbol for a in storage.alerts() if not a.triggered)]))
                 snapshots = {quote.symbol: quote for quote in await market.quotes(symbols, config)}
                 if subscribers:
                     events = storage.trigger(snapshots, allow_mock=config.data_source == 'mock')
-                    message = QuoteUpdate(quotes=[snapshots[s] for s in watched], alerts=events).model_dump_json()
+                    message = QuoteUpdate(quotes=[snapshots[s] for s in broadcast_symbols if s in snapshots], alerts=events).model_dump_json()
                     for queue in subscribers.copy():
                         if queue.full():
                             queue.get_nowait()
@@ -51,10 +61,15 @@ def create_app(data_dir: Path = DATA_DIR, clock: Callable[[], float] | None = No
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        nonlocal active_view
         storage.initialize()
+        watched = storage.watchlist()
+        if watched and active_view.updated_at is None:
+            active_view = ActiveViewState(symbol=watched[0].symbol, interval=active_view.interval, indicators=active_view.indicators)
         publisher = asyncio.create_task(publish())
         try:
-            yield
+            async with mcp_server.session_manager.run():
+                yield
         finally:
             publisher.cancel()
             try:
@@ -65,10 +80,57 @@ def create_app(data_dir: Path = DATA_DIR, clock: Callable[[], float] | None = No
 
     app = FastAPI(title='US Stock Screener', lifespan=lifespan)
     app.add_middleware(CORSMiddleware, allow_origins=ORIGINS, allow_methods=['GET', 'POST', 'PUT', 'DELETE'], allow_headers=['Content-Type'])
+    app.mount('/mcp', mcp_http_app)
 
     @app.get('/api/health')
     def health() -> dict[str, str]:
         return {'status': 'ok'}
+
+    @app.get('/api/view-state')
+    def get_view_state() -> ActiveViewState:
+        return active_view
+
+    @app.put('/api/view-state')
+    def put_view_state(state: ActiveViewState) -> ActiveViewState:
+        nonlocal active_view
+        active_view = state.model_copy(update={'updated_at': datetime.now(UTC)})
+        return active_view
+
+    @app.get('/api/mcp/active-view')
+    async def mcp_active_view() -> dict[str, Any]:
+        return await screener_service.active_view_payload()
+
+    @app.get('/api/mcp/full-analysis')
+    async def mcp_full_analysis(symbol: str | None = None, include_unselected_intervals: bool = True) -> dict[str, Any]:
+        return await screener_service.full_analysis_payload(symbol=symbol, include_unselected_intervals=include_unselected_intervals)
+
+    @app.get('/api/mcp/candles-detail')
+    async def mcp_candles_detail(symbol: str | None = None, interval: Interval | None = None, limit: int = 30) -> dict[str, Any]:
+        return await screener_service.candles_detail_payload(symbol=symbol, interval=interval, limit=limit)
+
+    @app.get('/api/mcp/cross-prediction')
+    async def mcp_cross_prediction(
+        symbol: str | None = None,
+        interval: Interval | None = None,
+        higher_tf: Interval | None = '1d',
+        fast_period: int = 5,
+        slow_period: int = 20,
+    ) -> dict[str, Any]:
+        return await screener_service.cross_prediction_payload(
+            symbol=symbol,
+            interval=interval,
+            higher_tf=higher_tf,
+            fast_period=fast_period,
+            slow_period=slow_period,
+        )
+
+    @app.get('/api/mcp/watchlist-overview')
+    async def mcp_watchlist_overview() -> dict[str, Any]:
+        return await screener_service.watchlist_overview_payload()
+
+    @app.get('/api/mcp/positions')
+    async def mcp_positions() -> dict[str, Any]:
+        return await screener_service.positions_payload()
 
     @app.get('/api/settings')
     def get_settings() -> AppSettings:
@@ -197,6 +259,30 @@ def create_app(data_dir: Path = DATA_DIR, clock: Callable[[], float] | None = No
     @app.delete('/api/trade-plans/{plan_id}', status_code=204)
     def delete_plan(plan_id: int) -> Response:
         return deleted(storage.delete_plan(plan_id))
+
+    @app.get('/api/positions')
+    def list_positions() -> list[PositionItem]:
+        return storage.positions()
+
+    @app.put('/api/positions/{symbol}')
+    def upsert_position(symbol: Symbol, payload: PositionUpsert) -> PositionItem:
+        return storage.upsert_position(payload.model_copy(update={'symbol': symbol}))
+
+    @app.delete('/api/positions/{symbol}', status_code=204)
+    def delete_position(symbol: Symbol) -> Response:
+        return deleted(storage.delete_position(symbol))
+
+    @app.post('/api/positions/parse-hsbc')
+    def parse_hsbc(payload: PositionParseRequest) -> PositionParseResponse:
+        return parse_hsbc_positions(payload.raw_text)
+
+    @app.post('/api/positions/sync')
+    def sync_positions(payload: PositionSyncRequest) -> PositionSyncResponse:
+        saved = storage.sync_positions(payload.positions, replace_all=payload.replace_all)
+        if payload.auto_watch:
+            for item in saved:
+                storage.add_symbol(WatchlistItem(symbol=item.symbol))
+        return PositionSyncResponse(synced=len(saved), positions=saved, synced_at=datetime.now(UTC))
 
     @app.websocket('/ws/quotes')
     async def quote_socket(socket: WebSocket) -> None:
