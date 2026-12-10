@@ -14,6 +14,7 @@ from mcp.types import ToolAnnotations
 from .config import SettingsStore
 from .cross_predictor import _atr, _ema, _macd_hist, _rsi, _sma, predict_cross
 from .market_data import MarketData
+from .hsbc_status import HsbcStatusStore
 from .schemas import ActiveViewState, Candle, CrossPredictorConfig, Interval
 from .storage import Storage
 
@@ -198,11 +199,13 @@ class ScreenerService:
         storage: Storage,
         market: MarketData,
         get_view_state: Callable[[], ActiveViewState],
+        hsbc_status: HsbcStatusStore | None = None,
     ) -> None:
         self.settings_store = settings_store
         self.storage = storage
         self.market = market
         self.get_view_state = get_view_state
+        self.hsbc_status = hsbc_status or HsbcStatusStore()
 
     def resolve_symbol(self, symbol: str | None) -> str:
         if symbol and symbol.strip():
@@ -430,6 +433,14 @@ def create_mcp_server(service: ScreenerService) -> FastMCP:
         json_response=True,
         streamable_http_path='/',
     )
+
+    @mcp.tool(
+        name='screener_get_hsbc_connection_status',
+        description='只读查询汇丰网银持仓页面最近一次可见连接检查状态。超过 3 分钟未更新时返回 unknown，不会尝试登录或执行交易。',
+        annotations=READONLY_ANNOTATIONS,
+    )
+    async def screener_get_hsbc_connection_status() -> dict[str, Any]:
+        return service.hsbc_status.get_status().model_dump(mode='json')
 
     @mcp.tool(
         name='screener_get_active_view',

@@ -5,13 +5,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Callable
 
-from fastapi import FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Header, HTTPException, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import TypeAdapter, ValidationError
 
 from .config import DATA_DIR, SettingsStore
 from .cross_predictor import predict_cross
 from .hsbc_parser import parse_hsbc_positions
+from .hsbc_status import HsbcStatusReport, HsbcStatusStore
 from .market_data import MarketData, test_proxy
 from .mcp_server import ScreenerService, create_mcp_server
 from .schemas import (
@@ -26,14 +27,19 @@ ORIGINS = ['http://localhost:5173', 'http://127.0.0.1:5173']
 symbol_adapter = TypeAdapter(Symbol)
 
 
-def create_app(data_dir: Path = DATA_DIR, clock: Callable[[], float] | None = None) -> FastAPI:
+def create_app(
+    data_dir: Path = DATA_DIR,
+    clock: Callable[[], float] | None = None,
+    allowed_extension_origin: str | None = 'chrome-extension://bdolcdlhpcpdleianjbchhoncgfoidgc',
+) -> FastAPI:
     settings = SettingsStore(data_dir / 'settings.json')
     storage = Storage(data_dir / 'screener.db')
     market = MarketData(clock) if clock else MarketData()
+    hsbc_status = HsbcStatusStore(clock)
     subscribers: set[asyncio.Queue[str]] = set()
     active = asyncio.Event()
     active_view = ActiveViewState()
-    screener_service = ScreenerService(settings, storage, market, lambda: active_view)
+    screener_service = ScreenerService(settings, storage, market, lambda: active_view, hsbc_status)
     mcp_server = create_mcp_server(screener_service)
     mcp_http_app = mcp_server.streamable_http_app()
 
@@ -79,12 +85,24 @@ def create_app(data_dir: Path = DATA_DIR, clock: Callable[[], float] | None = No
                 await market.aclose()
 
     app = FastAPI(title='US Stock Screener', lifespan=lifespan)
-    app.add_middleware(CORSMiddleware, allow_origins=ORIGINS, allow_methods=['GET', 'POST', 'PUT', 'DELETE'], allow_headers=['Content-Type'])
+    app.add_middleware(CORSMiddleware, allow_origins=[*ORIGINS, *([allowed_extension_origin] if allowed_extension_origin else [])], allow_methods=['GET', 'POST', 'PUT', 'DELETE'], allow_headers=['Content-Type'])
     app.mount('/mcp', mcp_http_app)
+    app.state.hsbc_status = hsbc_status
 
     @app.get('/api/health')
     def health() -> dict[str, str]:
         return {'status': 'ok'}
+
+    @app.get('/api/hsbc/status')
+    def get_hsbc_status() -> dict[str, Any]:
+        return hsbc_status.get_status().model_dump(mode='json')
+
+    @app.post('/api/hsbc/status')
+    def report_hsbc_status(payload: HsbcStatusReport, origin: str | None = Header(default=None)) -> dict[str, Any]:
+        # Origin 校验是网页扩展的跨源安全边界；本机其他客户端不应伪造扩展状态。
+        if allowed_extension_origin is None or origin != allowed_extension_origin:
+            raise HTTPException(status_code=403, detail='不允许的状态上报来源')
+        return hsbc_status.report(payload).model_dump(mode='json')
 
     @app.get('/api/view-state')
     def get_view_state() -> ActiveViewState:

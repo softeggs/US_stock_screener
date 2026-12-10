@@ -113,5 +113,14 @@ async def screener_list_watchlist_overview() -> dict[str, Any]:
     return await _get('/api/mcp/watchlist-overview')
 
 
+@mcp.tool(
+    name='screener_get_hsbc_connection_status',
+    description='只读查询本地汇丰扩展上报的页面连接状态（connected/expired/unknown）与超时判定，不会触发检查、登录或同步。',
+    annotations=READONLY_ANNOTATIONS,
+)
+async def screener_get_hsbc_connection_status() -> dict[str, Any]:
+    return await _get('/api/hsbc/status')
+
+
 if __name__ == '__main__':
     mcp.run(transport='stdio')
