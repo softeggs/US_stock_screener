@@ -2,11 +2,18 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import '../logic.js'
 
-const { classifyPage, computeDiff, isSafeSnapshot, makeParserText, syncPendingSnapshot } = globalThis.HsbcLogic
+const { classifyPage, computeDiff, isSafeSnapshot, makeParserText, syncPendingSnapshot, syncCurrentSnapshot } = globalThis.HsbcLogic
 
 test('classifies login, holdings, warning, and uncertain pages conservatively', () => {
   assert.equal(classifyPage({ url: 'https://investments4.personal-banking.hsbc.com.hk/stb/zh-hk/login', text: '登入 Login' }).status, 'expired')
   assert.equal(classifyPage({ url: 'https://investments4.personal-banking.hsbc.com.hk/stb/zh-hk/portfolio', text: '股票編號\nNVDA', headers: ['COMMON_STOCK_CODE', 'COMMON_LOGOFF'] }).page, 'holdings')
+  const chineseHeaderRes = classifyPage({
+    url: 'https://investments4.personal-banking.hsbc.com.hk/stb/zh-hk/portfolio',
+    text: '登出\n股票編號\t價格 (%)\t數量\t可交易數量\t市值\t未變現賺/蝕\t平均買入價',
+    headers: ['股票編號', '價格 (%)', '數量', '可交易數量', '市值', '未變現賺/蝕', '平均買入價'],
+  })
+  assert.equal(chineseHeaderRes.status, 'connected')
+  assert.equal(chineseHeaderRes.complete, true)
   assert.equal(classifyPage({ url: 'https://investments4.personal-banking.hsbc.com.hk/stb/zh-hk/portfolio', text: '登入時段即將完結', headers: ['COMMON_STOCK_CODE', 'COMMON_LOGOFF'] }).status, 'unknown')
   assert.equal(classifyPage({ url: 'https://investments4.personal-banking.hsbc.com.hk/stb/zh-hk/home', text: 'Welcome' }).status, 'unknown')
   assert.equal(classifyPage({ url: 'https://example.com', text: '股票編號', headers: ['COMMON_STOCK_CODE'] }).status, 'unknown')
@@ -85,4 +92,27 @@ test('rejects stale pending snapshots before any write', async () => {
     storage: { set: async () => {}, remove: async () => {} },
   }), /已过期/)
   assert.equal(writes, 0)
+})
+
+test('manual syncCurrentSnapshot writes non-destructively and rejects stale snapshots', async () => {
+  const positions = [{ symbol: 'AAPL', shares: 10, available_shares: 10, avg_cost: 210 }]
+  let saved = false
+  const result = await syncCurrentSnapshot({
+    lastResult: { status: 'connected', page: 'holdings', complete: true, warnings: [], positions, checkedAt: Date.now() },
+    fetchImpl: async (_url, options) => {
+      const body = JSON.parse(options.body)
+      assert.equal(body.replace_all, false)
+      assert.equal(body.positions[0].symbol, 'AAPL')
+      return { ok: true, json: async () => ({ synced: 1 }) }
+    },
+    storage: { set: async values => { saved = values.baseline[0].symbol === 'AAPL' }, remove: async () => {} },
+  })
+  assert.equal(result.synced, 1)
+  assert.equal(saved, true)
+
+  await assert.rejects(syncCurrentSnapshot({
+    lastResult: { status: 'connected', page: 'holdings', complete: true, warnings: [], positions, checkedAt: Date.now() - 200_000 },
+    fetchImpl: async () => ({ ok: true, json: async () => ({}) }),
+    storage: { set: async () => {}, remove: async () => {} },
+  }), /没有完整且有效/)
 })

@@ -1,8 +1,12 @@
 const LOGIN_MARKERS = ['session expired', 'session timed out', '會話已過期', '工作階段已逾時', '登入時段已完結', '登入已失效', '請重新登入']
-const HOLDING_HEADERS = ['COMMON_STOCK_CODE', '股票編號']
-const REQUIRED_HEADERS = [
-  'COMMON_STOCK_CODE', 'COMMON_QUANTITY', 'COMMON_TRADABLE_QUANTITY', 'COMMON_MARKET_VALUE',
-  'COMMON_UNREALISED_GAIN_LOSS_WITHOUT_SPACE', 'COMMON_AVERAGE_PURCHASE_PRICE',
+const HOLDING_HEADERS = ['COMMON_STOCK_CODE', '股票編號', '股票编号']
+const REQUIRED_HEADER_GROUPS = [
+  ['COMMON_STOCK_CODE', '股票編號', '股票编号'],
+  ['COMMON_QUANTITY', '數量', '数量'],
+  ['COMMON_TRADABLE_QUANTITY', '可交易數量', '可交易数量'],
+  ['COMMON_MARKET_VALUE', '市值'],
+  ['COMMON_UNREALISED_GAIN_LOSS_WITHOUT_SPACE', '未變現賺/蝕', '未变现赚/蚀'],
+  ['COMMON_AVERAGE_PURCHASE_PRICE', '平均買入價', '平均买入价'],
 ]
 
 function classifyPage({ url, text = '', headers = [] }) {
@@ -12,13 +16,15 @@ function classifyPage({ url, text = '', headers = [] }) {
   }
   const normalized = text.toLowerCase()
   const isHoldingsPath = /\/portfolio(?:\/|$)/i.test(parsedUrl.pathname)
-  const hasStockHeader = headers.some(header => HOLDING_HEADERS.includes(header))
+  const hasStockHeader = headers.some(header => HOLDING_HEADERS.includes(header)) || HOLDING_HEADERS.some(h => text.includes(h))
   const hasSignedInMarker = headers.includes('COMMON_LOGOFF') || /登出/.test(text)
   if (isHoldingsPath && (LOGIN_MARKERS.some(marker => normalized.includes(marker.toLowerCase())) || /登入時段即將完結|登入時段即將結束/.test(text))) {
     return { status: 'unknown', page: 'holdings', diagnostic: 'session_warning_not_proven_expired' }
   }
   if (isHoldingsPath && hasStockHeader && hasSignedInMarker) {
-    const complete = REQUIRED_HEADERS.every(header => headers.includes(header))
+    const complete = REQUIRED_HEADER_GROUPS.every(group =>
+      group.some(key => headers.includes(key) || text.includes(key))
+    )
     return { status: 'connected', page: 'holdings', diagnostic: complete ? '' : 'partial_holdings_table', complete }
   }
   const hasLoginPath = /\/login(?:\/|$)/i.test(parsedUrl.pathname)
@@ -84,4 +90,23 @@ async function syncPendingSnapshot({ pending, lastResult, fetchImpl, storage }) 
   return result
 }
 
-globalThis.HsbcLogic = { classifyPage, isSafeSnapshot, makeParserText, computeDiff, syncPendingSnapshot }
+async function syncCurrentSnapshot({ lastResult, fetchImpl, storage }) {
+  if (!lastResult || lastResult.status !== 'connected' || !Number.isFinite(lastResult.checkedAt) || Date.now() - lastResult.checkedAt > 180_000 || !isSafeSnapshot({
+    page: lastResult.page, complete: lastResult.complete, items: lastResult.positions, warnings: lastResult.warnings,
+  })) throw new Error('当前没有完整且有效的持仓快照，请先点击“立即检查”')
+  const response = await fetchImpl('http://127.0.0.1:8000/api/positions/sync', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      positions: lastResult.positions.map(item => ({ ...item, source: 'hsbc_sync', note: '' })),
+      replace_all: false,
+      auto_watch: true,
+    }),
+  })
+  const result = await response.json()
+  if (!response.ok) throw new Error(result.detail || `仓位同步失败 (${response.status})`)
+  await storage.set({ baseline: lastResult.positions, lastSyncAt: Date.now() })
+  await storage.remove('pending')
+  return result
+}
+
+globalThis.HsbcLogic = { classifyPage, isSafeSnapshot, makeParserText, computeDiff, syncPendingSnapshot, syncCurrentSnapshot }

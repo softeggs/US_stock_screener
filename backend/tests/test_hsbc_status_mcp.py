@@ -51,3 +51,11 @@ def test_hsbc_status_mcp_tool_returns_current_and_stale_state(tmp_path: Path) ->
         stale = _tool_call(client, headers, 4)
         assert stale['status'] == 'unknown'
         assert stale['stale'] is True
+
+
+def test_hsbc_status_stdio_mcp_registers_tool() -> None:
+    import asyncio
+    from app.mcp_stdio import mcp as stdio_mcp
+
+    tools = {tool.name for tool in asyncio.run(stdio_mcp.list_tools())}
+    assert 'screener_get_hsbc_connection_status' in tools

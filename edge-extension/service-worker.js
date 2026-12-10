@@ -34,7 +34,19 @@ async function targetTabs() {
 
 async function checkTab(tab) {
   if (!tab.id) return { ok: false, status: 'unknown', diagnostic: 'tab_missing' }
-  return chrome.tabs.sendMessage(tab.id, { type: 'CHECK_HOLDINGS' })
+  try {
+    return await chrome.tabs.sendMessage(tab.id, { type: 'CHECK_HOLDINGS' })
+  } catch (error) {
+    // 扩展重载后旧标签页尚未刷新时，自动补注 content script 并重试一次。
+    if (/Receiving end does not exist/i.test(String(error?.message || error))) {
+      if (chrome.scripting?.executeScript) {
+        await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['logic.js', 'content.js'] })
+        return chrome.tabs.sendMessage(tab.id, { type: 'CHECK_HOLDINGS' })
+      }
+      throw new Error('请切到汇丰投资组合网页按 F5 刷新后重试（如有多个汇丰标签页请关闭多余的）')
+    }
+    throw error
+  }
 }
 
 async function runCheck() {
@@ -63,7 +75,9 @@ async function runCheck() {
       const { baseline = null, pending = null } = await getSettings()
       await chrome.storage.local.set({ lastError: '' })
       if (!safe) {
-        await chrome.storage.local.set({ lastResult: checked, lastError: '持仓表格不完整或解析有警告；未同步' })
+        const reason = (parsed.warnings && parsed.warnings[0]) || (!result.complete ? '持仓表头字段不完整' : '持仓解析结果为空或异常')
+        const preview = !parsed.items?.length && result.rawText ? ` [raw: ${String(result.rawText).replace(/\s+/g, ' ').slice(0, 80)}]` : ''
+        await chrome.storage.local.set({ lastResult: checked, lastError: `${reason}${preview}；未同步` })
         continue
       }
       if (!baseline) {
@@ -116,6 +130,12 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message?.type === 'SYNC_PENDING') {
     getSettings().then(({ pending, lastResult }) => HsbcLogic.syncPendingSnapshot({
       pending, lastResult, fetchImpl: fetch, storage: chrome.storage.local,
+    })).then(result => sendResponse({ ok: true, result })).catch(error => sendResponse({ ok: false, error: String(error?.message || error) }))
+    return true
+  }
+  if (message?.type === 'SYNC_CURRENT') {
+    getSettings().then(({ lastResult }) => HsbcLogic.syncCurrentSnapshot({
+      lastResult, fetchImpl: fetch, storage: chrome.storage.local,
     })).then(result => sendResponse({ ok: true, result })).catch(error => sendResponse({ ok: false, error: String(error?.message || error) }))
     return true
   }

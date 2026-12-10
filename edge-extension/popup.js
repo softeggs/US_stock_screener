@@ -19,6 +19,11 @@ function render(state) {
       $('#diff-list').append(li)
     }
   }
+  const hasCurrent = !pending && result?.status === 'connected' && Array.isArray(result.positions) && result.positions.length > 0
+  $('#manual-sync-section').hidden = !hasCurrent
+  if (hasCurrent) {
+    $('#current-summary').textContent = `当前页面已识别 ${result.positions.length} 项持仓（仅手动点击才写入本地）`
+  }
   $('#message').textContent = state.lastError || ''
 }
 
@@ -51,6 +56,15 @@ $('#confirm').addEventListener('click', async () => {
 $('#dismiss').addEventListener('click', async () => {
   await chrome.storage.local.remove('pending')
   await refresh()
+})
+
+$('#sync-current').addEventListener('click', async () => {
+  $('#sync-current').disabled = true
+  $('#message').textContent = '正在同步当前持仓…'
+  const response = await chrome.runtime.sendMessage({ type: 'SYNC_CURRENT' })
+  $('#message').textContent = response?.ok ? `已同步 ${response.result.synced} 项持仓` : response?.error || '同步失败'
+  await refresh()
+  $('#sync-current').disabled = false
 })
 
 void refresh()
