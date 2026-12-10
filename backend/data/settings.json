@@ -1,0 +1,13 @@
+{
+  "proxy_url": "http://127.0.0.1:7890",
+  "finnhub_api_key": "",
+  "alpaca_api_key": "PKNWSKATQYPCQJT6YZR7OYGRZY",
+  "alpaca_api_secret": "BPAs4Vha52FguNJnrMQ2ejz72AL4TNf68QugdaJk7jUj",
+  "data_source": "auto",
+  "refresh_interval_sec": 1,
+  "color_scheme": "us",
+  "time_zone": "cn",
+  "hsbc_commission_min": 18.0,
+  "hsbc_trade25_enabled": true,
+  "hsbc_trade25_remaining_usd": 32000.0
+}
