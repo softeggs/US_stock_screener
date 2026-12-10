@@ -12,6 +12,26 @@ powershell -ExecutionPolicy Bypass -File .\start.ps1
 
 脚本创建 `backend/.venv`、安装依赖、启动两个本地服务（Uvicorn `127.0.0.1:8000`、Vite `127.0.0.1:5173`），探活后打开 `http://localhost:5173`。关闭两个服务窗口即可停止。若启动失败，先检查端口是否被占用；不要把服务端口暴露到局域网或公网。
 
+## macOS 本机启动
+
+安装 **Python 3.12** 和 **Node.js 20/22 LTS**（含 npm），在项目根目录执行：
+
+```bash
+chmod +x ./start-macos.sh  # 首次需要执行一次
+./start-macos.sh
+```
+
+脚本会创建 `backend/.venv`、安装 Python 依赖和前端锁定依赖，启动 Uvicorn (`127.0.0.1:8000`) 与 Vite (`127.0.0.1:5173`)，健康检查通过后打开浏览器。按 `Ctrl+C` 停止本次启动的服务。无图形界面时可使用 `./start-macos.sh --no-open`。服务只监听本机回环地址。
+
+## Edge 汇丰持仓扩展（macOS / Windows）
+
+1. 在本机启动看盘服务：macOS 运行 `./start-macos.sh`，Windows 运行 `start.ps1`。
+2. Edge 打开 `edge://extensions`，启用开发人员模式，选择“加载解压缩的扩展”并加载 `edge-extension` 文件夹。
+3. 用户本人手动打开汇丰投资组合页并登录；扩展每分钟检查页面状态。发现持仓变化后，在扩展弹窗预览并明确确认后同步。
+4. 当前扩展无法证明页面完整包含所有分页仓位，故同步只更新识别到的仓位，不删除本地未显示的仓位。MCP 只读工具 `screener_get_hsbc_connection_status` 查询连接状态；3 分钟无更新后为未知。
+
+扩展只读取页面 DOM，不读取 Cookie/密码，不自动登录、不处理验证码、不执行交易。详细权限与状态定义见 [edge-extension/README.md](edge-extension/README.md)。启用扩展前请停用旧 Tampermonkey 用户脚本，避免重复同步。
+
 ## 行情和代理
 
 1. 在「设置」中按 Clash 的实际 HTTP / Mixed 端口选择 `Clash 7890`、`Clash Verge 7897`，或输入实际 `http://127.0.0.1:端口`。本机使用 Clash 无需开启允许局域网连接。不需要代理时选「直连」。
@@ -66,4 +86,4 @@ npm run build
 }
 ```
 
-提供 5 个只读工具：`screener_get_active_view`、`screener_get_full_analysis`、`screener_get_candles_and_indicators`、`screener_get_cross_prediction`、`screener_list_watchlist_overview`。
+提供 6 个只读工具：`screener_get_active_view`、`screener_get_full_analysis`、`screener_get_candles_and_indicators`、`screener_get_cross_prediction`、`screener_list_watchlist_overview`、`screener_get_hsbc_connection_status`。

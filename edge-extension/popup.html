@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>汇丰持仓检查</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <main>
+    <header><strong>汇丰持仓检查</strong><span id="connection" class="pill unknown">状态未知</span></header>
+    <p id="last-checked" class="muted">尚未检查</p>
+    <div class="settings">
+      <label for="interval">检查间隔</label>
+      <select id="interval"><option value="1">每 1 分钟</option><option value="2">每 2 分钟</option><option value="5">每 5 分钟</option><option value="10">每 10 分钟</option><option value="30">每 30 分钟</option><option value="60">每 60 分钟</option></select>
+      <button id="check">立即检查</button>
+    </div>
+    <section id="diff-section" hidden>
+      <h2>检测到持仓变化</h2>
+      <ul id="diff-list"></ul>
+      <p class="warning">确认后只更新识别到的仓位；不会删除未显示的本地仓位。</p>
+      <button id="confirm" class="primary">确认同步</button>
+      <button id="dismiss">暂不同步</button>
+    </section>
+    <p id="message" role="status" class="message"></p>
+    <footer>扩展只读取汇丰页面可见内容，不会自动登录或操作交易。</footer>
+  </main>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

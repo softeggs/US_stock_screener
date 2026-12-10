@@ -1,3 +1,8 @@
+export type HsbcConnectionState = 'connected' | 'expired' | 'unknown'
+export interface HsbcStatus {
+  status: HsbcConnectionState; page: 'holdings' | 'login' | 'other' | 'unknown';
+  checked_at: string | null; stale: boolean; diagnostic: string;
+}
 export type Source = 'alpaca' | 'yahoo' | 'finnhub' | 'mock'
 export type Interval = '1m' | '5m' | '15m' | '1h' | '1d'
 export type TimeZoneMode = 'et' | 'cn'

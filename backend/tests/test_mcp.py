@@ -98,6 +98,7 @@ def test_streamable_http_mcp_protocol(tmp_path: Path) -> None:
         assert list_resp.status_code == 200
         tools = {t['name'] for t in list_resp.json()['result']['tools']}
         assert {
+            'screener_get_hsbc_connection_status',
             'screener_get_active_view',
             'screener_get_full_analysis',
             'screener_get_candles_and_indicators',

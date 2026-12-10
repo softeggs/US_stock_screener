@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AudioLines, BellRing, ExternalLink, Settings2, TrendingUp, X } from 'lucide-react'
-import { api, errorText, fmt, sourceNames, type AlertDraft, type AlertEvent, type AlertItem, type CandleSeries, type CrossPrediction, type Interval, type Plan, type PlanDraft, type Position, type Quote, type QuoteUpdate, type Settings, type WatchlistItem } from './api'
+import { api, errorText, fmt, sourceNames, type AlertDraft, type AlertEvent, type AlertItem, type CandleSeries, type CrossPrediction, type Interval, type Plan, type PlanDraft, type Position, type Quote, type QuoteUpdate, type Settings, type WatchlistItem, type HsbcStatus } from './api'
 import { AlertsPanel, Snapshot, SourceBadge, Watchlist } from './components/MarketPanels'
 import SettingsModal from './components/SettingsModal'
 import StockChart from './components/StockChart'
 import TradingWorkspace, { openHsbc } from './components/TradingWorkspace'
+import HsbcConnectionStatus from './components/HsbcConnectionStatus'
 import { chime, enableAudio } from './utils/audio'
 import { candleKey, mergeCandles, mergeQuotes } from './utils/marketUpdates'
 
@@ -21,6 +22,7 @@ export default function App() {
   const [candleCache, setCandleCache] = useState<Record<string, CandleSeries>>({}), [chartError, setChartError] = useState<{ key: string; message: string }>()
   const [prediction, setPrediction] = useState<CrossPrediction | null>(null)
   const [connected, setConnected] = useState(false), [toast, setToast] = useState(''), [bootError, setBootError] = useState(''), [reload, setReload] = useState(0)
+  const [hsbcStatus, setHsbcStatus] = useState<HsbcStatus | null>(null), [hsbcStatusUnavailable, setHsbcStatusUnavailable] = useState(false)
   const [hits, setHits] = useState<AlertEvent[]>([]), [sound, setSound] = useState(false), [switching, setSwitching] = useState(false)
   const toastTimer = useRef(0), lastWs = useRef(0), sourceMode = useRef(settings.data_source)
   const notify = useCallback((text: string) => {
@@ -43,6 +45,24 @@ export default function App() {
     }).catch(error => { if (!signal.aborted) setBootError(errorText(error)) })
     return () => controller.abort()
   }, [reload])
+
+  useEffect(() => {
+    if (!loaded) return
+    const controller = new AbortController(), signal = controller.signal
+    let timer = 0
+    async function refreshHsbcStatus() {
+      try {
+        const status = await api<HsbcStatus>('/hsbc/status', 'GET', undefined, signal)
+        if (!signal.aborted) { setHsbcStatus(status); setHsbcStatusUnavailable(false) }
+      } catch {
+        if (!signal.aborted) { setHsbcStatus(null); setHsbcStatusUnavailable(true) }
+      } finally {
+        if (!signal.aborted) timer = window.setTimeout(refreshHsbcStatus, 15_000)
+      }
+    }
+    void refreshHsbcStatus()
+    return () => { controller.abort(); clearTimeout(timer) }
+  }, [loaded])
 
   useEffect(() => {
     if (!loaded) return
@@ -227,7 +247,7 @@ export default function App() {
   return <div className="min-h-screen" data-scheme={settings.color_scheme}>
     <header className="terminal-header">
       <div className="flex items-center gap-2.5"><div className="terminal-mark"><TrendingUp size={19} /></div><div><h1 className="text-sm font-semibold tracking-wide text-slate-100">美股看盘 · 汇丰香港</h1><p className="text-[10px] tracking-wider text-slate-400">双工作区 A / B · US MARKET TERMINAL</p></div></div>
-      <div className="flex items-center gap-2"><SourceBadge source={source} /><span className="connection-status" title="WebSocket 连接状态"><i className={`h-1.5 w-1.5 rounded-full ${connected ? 'bg-[#30d158] shadow-[0_0_8px_rgba(48,209,88,0.7)]' : 'bg-slate-500'}`} />{connected ? '推送已连接' : '推送未连接'}</span></div>
+      <div className="flex items-center gap-2"><SourceBadge source={source} /><span className="connection-status" title="WebSocket 连接状态"><i className={`h-1.5 w-1.5 rounded-full ${connected ? 'bg-[#30d158] shadow-[0_0_8px_rgba(48,209,88,0.7)]' : 'bg-slate-500'}`} />{connected ? '推送已连接' : '推送未连接'}</span><HsbcConnectionStatus status={hsbcStatus} unavailable={hsbcStatusUnavailable} /></div>
       <div className="ml-auto flex flex-wrap gap-2">
         <button className="button" aria-pressed={sound} onClick={async () => {
           try { await enableAudio(); setSound(true); chime('timer'); notify('提示音已启用') }
