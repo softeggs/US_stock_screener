@@ -1,0 +1,38 @@
+{
+  "sources": {
+    "legacy:finnhub": {
+      "events": 445,
+      "observations": 52850,
+      "first_date": "2025-12-12",
+      "last_date": "2026-12-07",
+      "distinct_articles": 52850,
+      "unique_comparable": null,
+      "overlap": null,
+      "not_comparable": 445,
+      "recommendation": "证据不足，待人工复核"
+    },
+    "legacy:sec": {
+      "events": 95,
+      "observations": 96,
+      "first_date": "2025-12-09",
+      "last_date": "2026-12-04",
+      "distinct_articles": 96,
+      "unique_comparable": null,
+      "overlap": null,
+      "not_comparable": 95,
+      "recommendation": "证据不足，待人工复核"
+    }
+  },
+  "limitations": [
+    "原型不支持逐股逐日基线窗口校验；独有增量全部标记不可比较",
+    "只统计有证据的已建事件；关联及独有性须人工复核",
+    "未知模型身份不推断"
+  ],
+  "runs": [],
+  "symbols": [
+    {
+      "symbol": "NVDA",
+      "events": 540
+    }
+  ]
+}

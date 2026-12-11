@@ -1,0 +1,11 @@
+curl_cffi
+python-dotenv
+pydantic
+numpy
+pandas
+scipy
+statsmodels
+scikit-learn
+lightgbm
+pytest
+tzdata

@@ -1,0 +1,123 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>事件覆盖原型报告</title><h1>事件覆盖原型报告</h1><p>不可将元数据数量解释为相关事件或覆盖率。</p><pre>{
+  &quot;sources&quot;: {
+    &quot;federal_register&quot;: {
+      &quot;events&quot;: 0,
+      &quot;observations&quot;: 20,
+      &quot;first_date&quot;: &quot;2026-09-17&quot;,
+      &quot;last_date&quot;: &quot;2026-12-08&quot;,
+      &quot;distinct_articles&quot;: 20,
+      &quot;unique_comparable&quot;: null,
+      &quot;overlap&quot;: null,
+      &quot;not_comparable&quot;: 0,
+      &quot;recommendation&quot;: &quot;证据不足，待人工复核&quot;
+    },
+    &quot;finnhub&quot;: {
+      &quot;events&quot;: 0,
+      &quot;observations&quot;: 1020,
+      &quot;first_date&quot;: &quot;2026-09-11&quot;,
+      &quot;last_date&quot;: &quot;2026-09-17&quot;,
+      &quot;distinct_articles&quot;: 1020,
+      &quot;unique_comparable&quot;: null,
+      &quot;overlap&quot;: null,
+      &quot;not_comparable&quot;: 0,
+      &quot;recommendation&quot;: &quot;证据不足，待人工复核&quot;
+    },
+    &quot;sec&quot;: {
+      &quot;events&quot;: 0,
+      &quot;observations&quot;: 80,
+      &quot;first_date&quot;: &quot;2026-09-11&quot;,
+      &quot;last_date&quot;: &quot;2026-12-09&quot;,
+      &quot;distinct_articles&quot;: 80,
+      &quot;unique_comparable&quot;: null,
+      &quot;overlap&quot;: null,
+      &quot;not_comparable&quot;: 0,
+      &quot;recommendation&quot;: &quot;证据不足，待人工复核&quot;
+    }
+  },
+  &quot;limitations&quot;: [
+    &quot;原型不支持逐股逐日基线窗口校验；独有增量全部标记不可比较&quot;,
+    &quot;只统计有证据的已建事件；关联及独有性须人工复核&quot;,
+    &quot;未知模型身份不推断&quot;
+  ],
+  &quot;runs&quot;: [
+    {
+      &quot;id&quot;: 1,
+      &quot;source&quot;: &quot;federal_register&quot;,
+      &quot;symbol&quot;: null,
+      &quot;start_date&quot;: &quot;2026-09-11&quot;,
+      &quot;end_date&quot;: &quot;2026-12-09&quot;,
+      &quot;mode&quot;: &quot;backfill&quot;,
+      &quot;status&quot;: &quot;success&quot;,
+      &quot;count&quot;: 20,
+      &quot;error&quot;: null,
+      &quot;truncation&quot;: null,
+      &quot;started_at_utc&quot;: &quot;2026-12-11T06:30:47+00:00&quot;
+    },
+    {
+      &quot;id&quot;: 2,
+      &quot;source&quot;: &quot;sec&quot;,
+      &quot;symbol&quot;: &quot;NVDA&quot;,
+      &quot;start_date&quot;: &quot;2026-09-11&quot;,
+      &quot;end_date&quot;: &quot;2026-12-09&quot;,
+      &quot;mode&quot;: &quot;backfill&quot;,
+      &quot;status&quot;: &quot;success&quot;,
+      &quot;count&quot;: 26,
+      &quot;error&quot;: null,
+      &quot;truncation&quot;: null,
+      &quot;started_at_utc&quot;: &quot;2026-12-11T06:34:56+00:00&quot;
+    },
+    {
+      &quot;id&quot;: 3,
+      &quot;source&quot;: &quot;sec&quot;,
+      &quot;symbol&quot;: &quot;SNDK&quot;,
+      &quot;start_date&quot;: &quot;2026-09-11&quot;,
+      &quot;end_date&quot;: &quot;2026-12-09&quot;,
+      &quot;mode&quot;: &quot;backfill&quot;,
+      &quot;status&quot;: &quot;success&quot;,
+      &quot;count&quot;: 48,
+      &quot;error&quot;: null,
+      &quot;truncation&quot;: null,
+      &quot;started_at_utc&quot;: &quot;2026-12-11T06:35:32+00:00&quot;
+    },
+    {
+      &quot;id&quot;: 4,
+      &quot;source&quot;: &quot;sec&quot;,
+      &quot;symbol&quot;: &quot;INTC&quot;,
+      &quot;start_date&quot;: &quot;2026-09-11&quot;,
+      &quot;end_date&quot;: &quot;2026-12-09&quot;,
+      &quot;mode&quot;: &quot;backfill&quot;,
+      &quot;status&quot;: &quot;success&quot;,
+      &quot;count&quot;: 6,
+      &quot;error&quot;: null,
+      &quot;truncation&quot;: null,
+      &quot;started_at_utc&quot;: &quot;2026-12-11T06:35:35+00:00&quot;
+    },
+    {
+      &quot;id&quot;: 5,
+      &quot;source&quot;: &quot;finnhub&quot;,
+      &quot;symbol&quot;: &quot;NVDA&quot;,
+      &quot;start_date&quot;: &quot;2026-09-11&quot;,
+      &quot;end_date&quot;: &quot;2026-09-17&quot;,
+      &quot;mode&quot;: &quot;backfill&quot;,
+      &quot;status&quot;: &quot;success&quot;,
+      &quot;count&quot;: 1021,
+      &quot;error&quot;: null,
+      &quot;truncation&quot;: &quot;[{\&quot;start\&quot;: \&quot;2026-09-11\&quot;, \&quot;end\&quot;: \&quot;2026-09-17\&quot;, \&quot;count\&quot;: 248, \&quot;possibly_truncated\&quot;: false}, {\&quot;start\&quot;: \&quot;2026-09-11\&quot;, \&quot;end\&quot;: \&quot;2026-09-13\&quot;, \&quot;count\&quot;: 250, \&quot;possibly_truncated\&quot;: true}, {\&quot;start\&quot;: \&quot;2026-09-14\&quot;, \&quot;end\&quot;: \&quot;2026-09-16\&quot;, \&quot;count\&quot;: 246, \&quot;possibly_truncated\&quot;: false}]&quot;,
+      &quot;started_at_utc&quot;: &quot;2026-12-11T06:38:50+00:00&quot;
+    },
+    {
+      &quot;id&quot;: 6,
+      &quot;source&quot;: &quot;finnhub&quot;,
+      &quot;symbol&quot;: &quot;NVDA&quot;,
+      &quot;start_date&quot;: &quot;2026-09-18&quot;,
+      &quot;end_date&quot;: &quot;2026-09-24&quot;,
+      &quot;mode&quot;: &quot;backfill&quot;,
+      &quot;status&quot;: &quot;failed&quot;,
+      &quot;count&quot;: null,
+      &quot;error&quot;: &quot;URLError: &lt;urlopen error [SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1010)&gt;&quot;,
+      &quot;truncation&quot;: &quot;[{\&quot;start\&quot;: \&quot;2026-09-18\&quot;, \&quot;end\&quot;: \&quot;2026-09-24\&quot;, \&quot;count\&quot;: 247, \&quot;possibly_truncated\&quot;: false}, {\&quot;start\&quot;: \&quot;2026-09-18\&quot;, \&quot;end\&quot;: \&quot;2026-09-20\&quot;, \&quot;count\&quot;: 250, \&quot;possibly_truncated\&quot;: true}, {\&quot;start\&quot;: \&quot;2026-09-21\&quot;, \&quot;end\&quot;: \&quot;2026-09-23\&quot;, \&quot;count\&quot;: 250, \&quot;possibly_truncated\&quot;: true}]&quot;,
+      &quot;started_at_utc&quot;: &quot;2026-12-11T06:39:04+00:00&quot;
+    }
+  ],
+  &quot;symbols&quot;: []
+}</pre></html>

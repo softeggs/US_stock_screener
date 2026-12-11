@@ -9,3 +9,6 @@ frontend/dist/
 .env
 .env.*
 *.log
+nvda_sentiment_lab/.venv/
+nvda_sentiment_lab/data/
+nvda_sentiment_lab/outputs/

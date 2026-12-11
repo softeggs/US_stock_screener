@@ -1,0 +1,123 @@
+{
+  "sources": {
+    "federal_register": {
+      "events": 0,
+      "observations": 20,
+      "first_date": "2026-09-17",
+      "last_date": "2026-12-08",
+      "distinct_articles": 20,
+      "unique_comparable": null,
+      "overlap": null,
+      "not_comparable": 0,
+      "recommendation": "证据不足，待人工复核"
+    },
+    "finnhub": {
+      "events": 0,
+      "observations": 1020,
+      "first_date": "2026-09-11",
+      "last_date": "2026-09-17",
+      "distinct_articles": 1020,
+      "unique_comparable": null,
+      "overlap": null,
+      "not_comparable": 0,
+      "recommendation": "证据不足，待人工复核"
+    },
+    "sec": {
+      "events": 0,
+      "observations": 80,
+      "first_date": "2026-09-11",
+      "last_date": "2026-12-09",
+      "distinct_articles": 80,
+      "unique_comparable": null,
+      "overlap": null,
+      "not_comparable": 0,
+      "recommendation": "证据不足，待人工复核"
+    }
+  },
+  "limitations": [
+    "原型不支持逐股逐日基线窗口校验；独有增量全部标记不可比较",
+    "只统计有证据的已建事件；关联及独有性须人工复核",
+    "未知模型身份不推断"
+  ],
+  "runs": [
+    {
+      "id": 1,
+      "source": "federal_register",
+      "symbol": null,
+      "start_date": "2026-09-11",
+      "end_date": "2026-12-09",
+      "mode": "backfill",
+      "status": "success",
+      "count": 20,
+      "error": null,
+      "truncation": null,
+      "started_at_utc": "2026-12-11T06:30:47+00:00"
+    },
+    {
+      "id": 2,
+      "source": "sec",
+      "symbol": "NVDA",
+      "start_date": "2026-09-11",
+      "end_date": "2026-12-09",
+      "mode": "backfill",
+      "status": "success",
+      "count": 26,
+      "error": null,
+      "truncation": null,
+      "started_at_utc": "2026-12-11T06:34:56+00:00"
+    },
+    {
+      "id": 3,
+      "source": "sec",
+      "symbol": "SNDK",
+      "start_date": "2026-09-11",
+      "end_date": "2026-12-09",
+      "mode": "backfill",
+      "status": "success",
+      "count": 48,
+      "error": null,
+      "truncation": null,
+      "started_at_utc": "2026-12-11T06:35:32+00:00"
+    },
+    {
+      "id": 4,
+      "source": "sec",
+      "symbol": "INTC",
+      "start_date": "2026-09-11",
+      "end_date": "2026-12-09",
+      "mode": "backfill",
+      "status": "success",
+      "count": 6,
+      "error": null,
+      "truncation": null,
+      "started_at_utc": "2026-12-11T06:35:35+00:00"
+    },
+    {
+      "id": 5,
+      "source": "finnhub",
+      "symbol": "NVDA",
+      "start_date": "2026-09-11",
+      "end_date": "2026-09-17",
+      "mode": "backfill",
+      "status": "success",
+      "count": 1021,
+      "error": null,
+      "truncation": "[{\"start\": \"2026-09-11\", \"end\": \"2026-09-17\", \"count\": 248, \"possibly_truncated\": false}, {\"start\": \"2026-09-11\", \"end\": \"2026-09-13\", \"count\": 250, \"possibly_truncated\": true}, {\"start\": \"2026-09-14\", \"end\": \"2026-09-16\", \"count\": 246, \"possibly_truncated\": false}]",
+      "started_at_utc": "2026-12-11T06:38:50+00:00"
+    },
+    {
+      "id": 6,
+      "source": "finnhub",
+      "symbol": "NVDA",
+      "start_date": "2026-09-18",
+      "end_date": "2026-09-24",
+      "mode": "backfill",
+      "status": "failed",
+      "count": null,
+      "error": "URLError: <urlopen error [SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1010)>",
+      "truncation": "[{\"start\": \"2026-09-18\", \"end\": \"2026-09-24\", \"count\": 247, \"possibly_truncated\": false}, {\"start\": \"2026-09-18\", \"end\": \"2026-09-20\", \"count\": 250, \"possibly_truncated\": true}, {\"start\": \"2026-09-21\", \"end\": \"2026-09-23\", \"count\": 250, \"possibly_truncated\": true}]",
+      "started_at_utc": "2026-12-11T06:39:04+00:00"
+    }
+  ],
+  "symbols": []
+}
