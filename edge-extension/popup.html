@@ -3,12 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>汇丰持仓检查</title>
+  <title>汇丰持仓与订单检查</title>
   <link rel="stylesheet" href="popup.css">
 </head>
 <body>
   <main>
-    <header><strong>汇丰持仓检查</strong><span id="connection" class="pill unknown">状态未知</span></header>
+    <header><strong>汇丰同步助手</strong><span id="connection" class="pill unknown">状态未知</span></header>
     <p id="last-checked" class="muted">尚未检查</p>
     <div class="settings">
       <label for="interval">检查间隔</label>
@@ -25,6 +25,17 @@
     <section id="manual-sync-section" hidden>
       <p id="current-summary" class="muted"></p>
       <button id="sync-current">同步当前持仓到本地</button>
+    </section>
+    <hr>
+    <section class="order-tools">
+      <h2>交易状况订单</h2>
+      <p class="muted">请打开汇丰「交易状况」页，调整日期/翻页后手动检查。本扩展不会自动翻页。</p>
+      <button id="check-orders">检查当前页订单</button>
+      <button id="check-order-detail">读取当前订单详情并匹配</button>
+      <p id="order-preview" class="muted"></p>
+      <ul id="order-list"></ul>
+      <button id="sync-orders" class="primary" hidden>确认同步本页订单</button>
+      <p id="order-message" role="status" class="message"></p>
     </section>
     <p id="message" role="status" class="message"></p>
     <footer>扩展只读取汇丰页面可见内容，不会自动登录或操作交易。</footer>

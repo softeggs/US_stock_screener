@@ -1,4 +1,5 @@
 import sqlite3
+from datetime import UTC, datetime
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
@@ -7,6 +8,7 @@ from .schemas import (
     AlertCreate, AlertEvent, AlertItem, PositionItem, PositionUpsert, QuoteData,
     TradePlanCreate, TradePlanItem, WatchlistItem,
 )
+from .hsbc_orders import HsbcOrderInput, OrderItem, OrderSummary, classify_status
 
 DEFAULT_SYMBOLS = ('AAPL', 'NVDA', 'MSFT', 'TSLA', 'QQQ', 'SPY')
 
@@ -51,6 +53,15 @@ class Storage:
                     source TEXT NOT NULL DEFAULT 'manual',
                     note TEXT NOT NULL DEFAULT '',
                     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+                );
+                CREATE TABLE IF NOT EXISTS hsbc_orders (
+                    reference TEXT PRIMARY KEY, symbol TEXT NOT NULL, order_date TEXT NOT NULL,
+                    raw_status TEXT NOT NULL, category TEXT NOT NULL CHECK(category IN ('filled','pending','invalid')),
+                    side TEXT NOT NULL CHECK(side IN ('BUY','SELL')),
+                    order_type TEXT NOT NULL, price REAL, ordered_quantity REAL NOT NULL,
+                    executed_quantity REAL NOT NULL, remaining_quantity REAL NOT NULL,
+                    currency TEXT NOT NULL, first_seen_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
                 );
             ''')
             # 用户主动清空自选后不应被下一次启动重新填满。
@@ -175,6 +186,67 @@ class Storage:
                         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
                 ''', (item.symbol, item.shares, available, item.avg_cost, item.source, item.note))
             return [PositionItem(**dict(row)) for row in db.execute('SELECT * FROM positions ORDER BY symbol ASC')]
+
+    def upsert_orders(self, orders: list[HsbcOrderInput]) -> dict[str, int]:
+        inserted = updated = unchanged = 0
+        now = datetime.now(UTC).isoformat()
+        with self.connect() as db:
+            # 整批在同一事务内写入；任何单条异常都会回滚，避免统计出现半批数据。
+            for order in orders:
+                payload = order.model_dump(mode='json')
+                payload['category'] = order.get_category()
+                row = db.execute('SELECT * FROM hsbc_orders WHERE reference = ?', (order.reference,)).fetchone()
+                if row is None:
+                    db.execute('''INSERT INTO hsbc_orders(
+                        reference,symbol,order_date,raw_status,category,side,order_type,price,
+                        ordered_quantity,executed_quantity,remaining_quantity,currency,first_seen_at,updated_at
+                    ) VALUES (:reference,:symbol,:order_date,:raw_status,:category,:side,:order_type,:price,
+                        :ordered_quantity,:executed_quantity,:remaining_quantity,:currency,:now,:now)''', {**payload, 'now': now})
+                    inserted += 1
+                elif any(row[key] != payload[key] for key in payload if key != 'order_date') or row['order_date'] != payload['order_date']:
+                    db.execute('''UPDATE hsbc_orders SET symbol=:symbol,order_date=:order_date,raw_status=:raw_status,
+                        category=:category,side=:side,order_type=:order_type,price=:price,
+                        ordered_quantity=:ordered_quantity,executed_quantity=:executed_quantity,
+                        remaining_quantity=:remaining_quantity,currency=:currency,updated_at=:now
+                        WHERE reference=:reference''', {**payload, 'now': now})
+                    updated += 1
+                else:
+                    unchanged += 1
+        return {'inserted': inserted, 'updated': updated, 'unchanged': unchanged, 'total': len(orders)}
+
+    def orders(self, category: str | None = None, symbol: str | None = None, side: str | None = None,
+               date_from: str | None = None, date_to: str | None = None) -> list[OrderItem]:
+        clauses: list[str] = []
+        params: list[str] = []
+        for column, value in (('category', category), ('symbol', symbol.upper() if symbol else None), ('side', side),
+                              ('order_date >=', date_from), ('order_date <=', date_to)):
+            if value is not None:
+                if column.startswith('order_date'):
+                    clauses.append(f'{column} ?')
+                else:
+                    clauses.append(f'{column} = ?')
+                params.append(value)
+        query = 'SELECT * FROM hsbc_orders' + (' WHERE ' + ' AND '.join(clauses) if clauses else '') + ' ORDER BY order_date DESC, updated_at DESC'
+        with self.connect() as db:
+            return [OrderItem(**dict(row)) for row in db.execute(query, params)]
+
+    def order_summary(self, category: str | None = None, symbol: str | None = None, side: str | None = None) -> list[OrderSummary]:
+        clauses: list[str] = []
+        params: list[str] = []
+        if category is not None:
+            clauses.append('category = ?'); params.append(category)
+        if symbol is not None:
+            clauses.append('symbol = ?'); params.append(symbol.upper())
+        if side is not None:
+            clauses.append('side = ?'); params.append(side)
+        where = ' WHERE ' + ' AND '.join(clauses) if clauses else ''
+        with self.connect() as db:
+            rows = db.execute(f'''SELECT symbol,side,COUNT(*) order_count,
+                CASE WHEN SUM(CASE WHEN price IS NULL THEN 1 ELSE 0 END)=0 THEN SUM(price*ordered_quantity) END ordered_amount,
+                CASE WHEN SUM(CASE WHEN price IS NULL THEN 1 ELSE 0 END)=0 THEN SUM(price*executed_quantity) END executed_amount,
+                SUM(remaining_quantity) remaining_quantity
+                FROM hsbc_orders{where} GROUP BY symbol,side ORDER BY symbol,side''', params).fetchall()
+            return [OrderSummary(**dict(row)) for row in rows]
 
     def delete_position(self, symbol: str) -> bool:
         with self.connect() as db:

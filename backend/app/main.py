@@ -12,6 +12,7 @@ from pydantic import TypeAdapter, ValidationError
 from .config import DATA_DIR, SettingsStore
 from .cross_predictor import predict_cross
 from .hsbc_parser import parse_hsbc_positions
+from .hsbc_orders import OrderSyncRequest, parse_hsbc_orders
 from .hsbc_status import HsbcStatusReport, HsbcStatusStore
 from .market_data import MarketData, test_proxy
 from .mcp_server import ScreenerService, create_mcp_server
@@ -277,6 +278,39 @@ def create_app(
     @app.delete('/api/trade-plans/{plan_id}', status_code=204)
     def delete_plan(plan_id: int) -> Response:
         return deleted(storage.delete_plan(plan_id))
+
+    @app.post('/api/orders/sync')
+    def sync_orders(payload: OrderSyncRequest) -> dict[str, int]:
+        try:
+            orders = parse_hsbc_orders([item.model_dump(mode='json') for item in payload.orders])
+        except (ValueError, ValidationError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return storage.upsert_orders(orders)
+
+    @app.get('/api/orders')
+    def list_orders(category: str | None = None, symbol: str | None = None, side: str | None = None,
+                    date_from: str | None = None, date_to: str | None = None) -> list[Any]:
+        if category is not None and category not in {'filled', 'pending', 'invalid'}:
+            raise HTTPException(422, '订单分类无效')
+        if side is not None and side not in {'BUY', 'SELL'}:
+            raise HTTPException(422, '交易方向无效')
+        for value in (date_from, date_to):
+            if value is not None:
+                try:
+                    datetime.strptime(value, '%Y-%m-%d')
+                except ValueError as exc:
+                    raise HTTPException(422, '日期必须使用 YYYY-MM-DD 格式') from exc
+        if date_from and date_to and date_from > date_to:
+            raise HTTPException(422, '开始日期不能晚于结束日期')
+        return storage.orders(category, symbol, side, date_from, date_to)
+
+    @app.get('/api/orders/summary')
+    def order_summary(category: str | None = None, symbol: str | None = None, side: str | None = None) -> list[Any]:
+        if category is not None and category not in {'filled', 'pending', 'invalid'}:
+            raise HTTPException(422, '订单分类无效')
+        if side is not None and side not in {'BUY', 'SELL'}:
+            raise HTTPException(422, '交易方向无效')
+        return storage.order_summary(category, symbol, side)
 
     @app.get('/api/positions')
     def list_positions() -> list[PositionItem]:

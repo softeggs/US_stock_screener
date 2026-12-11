@@ -25,6 +25,22 @@ function render(state) {
     $('#current-summary').textContent = `当前页面已识别 ${result.positions.length} 项持仓（仅手动点击才写入本地）`
   }
   $('#message').textContent = state.lastError || ''
+  const pendingOrders = state.orderPending
+  const orderResult = state.orderResult
+  $('#order-list').replaceChildren()
+  $('#sync-orders').hidden = !pendingOrders?.rows?.length
+  if (orderResult?.preview?.length) {
+    $('#order-preview').textContent = `当前页识别 ${orderResult.visibleCount} 行，完整 ${orderResult.rows.length} 项；${pendingOrders ? '请核对后确认同步' : '存在问题，禁止同步'}`
+    for (const order of orderResult.preview) {
+      const li = document.createElement('li')
+      const show = value => value == null || value === '' ? '未识别' : String(value)
+      li.textContent = `${show(order.symbol)} · ${show(order.dateText)} · ${show(order.status)}\n交易类别：${show(order.sideText)}；指示类别：${show(order.typeText)}\n价格：${show(order.priceText)}；委托：${show(order.quantity)}；成交：${show(order.executed)}；剩余：${show(order.remaining)}\n交易编号：${order.hasReference ? '已读取' : '未识别'}${order.issue ? `；${order.issue}` : ''}`
+      $('#order-list').append(li)
+    }
+  } else {
+    $('#order-preview').textContent = state.orderError || '尚未检查订单'
+  }
+  $('#order-message').textContent = state.orderError || ''
 }
 
 async function refresh() {
@@ -65,6 +81,32 @@ $('#sync-current').addEventListener('click', async () => {
   $('#message').textContent = response?.ok ? `已同步 ${response.result.synced} 项持仓` : response?.error || '同步失败'
   await refresh()
   $('#sync-current').disabled = false
+})
+
+$('#check-orders').addEventListener('click', async () => {
+  $('#order-message').textContent = '正在检查当前订单页…'
+  const response = await chrome.runtime.sendMessage({ type: 'RUN_ORDER_CHECK' })
+  $('#order-message').textContent = response?.ok ? '请核对下方预览后确认同步' : response?.error || '读取失败'
+  await refresh()
+})
+
+$('#check-order-detail').addEventListener('click', async () => {
+  $('#check-order-detail').disabled = true
+  const response = await chrome.runtime.sendMessage({ type: 'RUN_ORDER_DETAIL_CHECK' })
+  await refresh()
+  $('#order-message').textContent = response?.ok ? (response.ready ? '详情匹配完成，请核对全部订单后确认同步' : '详情匹配完成，仍有其他问题待处理') : response?.error || '读取详情失败'
+  $('#check-order-detail').disabled = false
+})
+
+$('#sync-orders').addEventListener('click', async () => {
+  $('#sync-orders').disabled = true
+  $('#order-message').textContent = '正在写入本地订单…'
+  const response = await chrome.runtime.sendMessage({ type: 'SYNC_ORDERS' })
+  $('#order-message').textContent = response?.ok
+    ? `同步完成：新增 ${response.result.inserted}，更新 ${response.result.updated}，未变化 ${response.result.unchanged}`
+    : response?.error || '同步失败'
+  await refresh()
+  $('#sync-orders').disabled = false
 })
 
 void refresh()

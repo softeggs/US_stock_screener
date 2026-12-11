@@ -8,7 +8,7 @@ const MAX_INTERVAL = 60
 const TARGET_ORIGIN = 'https://investments4.personal-banking.hsbc.com.hk'
 
 async function getSettings() {
-  const stored = await chrome.storage.local.get(['intervalMinutes', 'baseline', 'pending', 'lastResult', 'lastError'])
+  const stored = await chrome.storage.local.get(['intervalMinutes', 'baseline', 'pending', 'lastResult', 'lastError', 'orderPending', 'orderResult', 'orderError'])
   return { intervalMinutes: stored.intervalMinutes || DEFAULT_INTERVAL, ...stored }
 }
 
@@ -30,6 +30,28 @@ async function reportStatus(payload) {
 async function targetTabs() {
   const tabs = await chrome.tabs.query({ url: `${TARGET_ORIGIN}/stb/zh-hk/*` })
   return tabs.filter(tab => Number.isInteger(tab.id) && new URL(tab.url).pathname.endsWith('/portfolio'))
+}
+
+async function orderStatusTabs() {
+  const tabs = await chrome.tabs.query({ url: `${TARGET_ORIGIN}/stb/zh-hk/order-status*` })
+  return tabs.filter(tab => Number.isInteger(tab.id) && new URL(tab.url).pathname.endsWith('/order-status'))
+}
+
+async function runOrderCheck() {
+  const tabs = await orderStatusTabs()
+  if (!tabs.length) throw new Error('请先在 Edge 打开汇丰「交易状况」页面')
+  let result
+  try {
+    result = await chrome.tabs.sendMessage(tabs[0].id, { type: 'CHECK_ORDERS' })
+  } catch (error) {
+    // 扩展刚安装/重载时，按用户点击检查动作向当前汇丰页补注内容脚本。
+    if (!chrome.scripting?.executeScript) throw error
+    await chrome.scripting.executeScript({ target: { tabId: tabs[0].id }, files: ['logic.js', 'content.js'] })
+    result = await chrome.tabs.sendMessage(tabs[0].id, { type: 'CHECK_ORDERS' })
+  }
+  await chrome.storage.local.set({ orderResult: result, orderPending: result?.ok ? { rows: result.rows, checkedAt: result.checkedAt } : null,
+    orderError: result?.ok ? '' : (result?.warnings || ['当前页面无法读取订单']).join('；') })
+  return result
 }
 
 async function checkTab(tab) {
@@ -137,6 +159,41 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     getSettings().then(({ lastResult }) => HsbcLogic.syncCurrentSnapshot({
       lastResult, fetchImpl: fetch, storage: chrome.storage.local,
     })).then(result => sendResponse({ ok: true, result })).catch(error => sendResponse({ ok: false, error: String(error?.message || error) }))
+    return true
+  }
+  if (message?.type === 'RUN_ORDER_CHECK') {
+    runOrderCheck().then(result => sendResponse({ ok: result.ok, result, error: result.ok ? '' : (result.warnings || []).join('；') }))
+      .catch(error => sendResponse({ ok: false, error: String(error?.message || error) }))
+    return true
+  }
+  if (message?.type === 'RUN_ORDER_DETAIL_CHECK') {
+    ;(async () => {
+      const tabs = await chrome.tabs.query({ active: true, currentWindow: true })
+      const tab = tabs[0]
+      if (!Number.isInteger(tab?.id) || !tab.url || !tab.url.startsWith(`${TARGET_ORIGIN}/stb/zh-hk/order-detail`)) throw new Error('请先在当前标签页打开对应的交易详情')
+      let response
+      try { response = await chrome.tabs.sendMessage(tab.id, { type: 'CHECK_ORDER_DETAIL' }) }
+      catch (error) {
+        if (!chrome.scripting?.executeScript) throw error
+        await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['logic.js', 'content.js'] })
+        response = await chrome.tabs.sendMessage(tab.id, { type: 'CHECK_ORDER_DETAIL' })
+      }
+      if (!response?.ok) throw new Error(response?.error || '读取交易详情失败')
+      const { orderResult } = await getSettings()
+      const result = HsbcLogic.applyOrderDetail(orderResult, response.detail)
+      await chrome.storage.local.set({ orderResult: result, orderPending: result.ok ? { rows: result.rows, checkedAt: result.checkedAt } : null,
+        orderError: result.warnings.join('；') })
+      return { ok: true, ready: result.ok }
+    })().then(sendResponse).catch(error => sendResponse({ ok: false, error: String(error?.message || error) }))
+    return true
+  }
+  if (message?.type === 'SYNC_ORDERS') {
+    getSettings().then(({ orderPending, orderResult }) => HsbcLogic.syncOrderSnapshot({
+      snapshot: orderPending, lastResult: orderResult, fetchImpl: fetch,
+    })).then(async result => {
+      await chrome.storage.local.set({ orderPending: null })
+      sendResponse({ ok: true, result })
+    }).catch(error => sendResponse({ ok: false, error: String(error?.message || error) }))
     return true
   }
   return false

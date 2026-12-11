@@ -55,6 +55,17 @@ export interface PositionParseCandidate {
 }
 export interface PositionParseResponse { items: PositionParseCandidate[]; warnings: string[] }
 export interface PositionSyncResponse { synced: number; positions: Position[]; synced_at: string }
+export type OrderCategory = 'filled' | 'pending' | 'invalid'
+export interface HsbcOrder {
+  reference: string; symbol: string; order_date: string; raw_status: string; category: OrderCategory;
+  side: 'BUY' | 'SELL'; order_type: 'LIMIT' | 'MARKET' | 'STOP_LOSS_LIMIT'; price: number | null;
+  ordered_quantity: number; executed_quantity: number; remaining_quantity: number; currency: string;
+  first_seen_at: string; updated_at: string;
+}
+export interface HsbcOrderSummary {
+  symbol: string; side: 'BUY' | 'SELL'; order_count: number; ordered_amount: number | null;
+  executed_amount: number | null; remaining_quantity: number;
+}
 
 export async function api<T>(path: string, method = 'GET', body?: object, signal?: AbortSignal): Promise<T> {
   const response = await fetch(`/api${path}`, {

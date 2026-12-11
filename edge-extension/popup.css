@@ -14,6 +14,8 @@ button:disabled { opacity: .5; cursor: wait }
 section { border-top: 1px solid #263449; margin-top: 12px; padding-top: 10px }
 h2 { font-size: 13px; margin: 0 0 8px }
 ul { padding-left: 18px; max-height: 160px; overflow: auto }
+#order-list { max-height: 320px; padding-left: 0; list-style: none }
+#order-list li { white-space: pre-wrap; overflow-wrap: anywhere; border-bottom: 1px solid #263449; padding: 8px 0 }
 .warning { color: #fbbf24; font-size: 11px }
 .primary { width: 100%; background: #075985; border-color: #0ea5e9; font-weight: 600 }
 #dismiss { width: 100%; margin-top: 6px }

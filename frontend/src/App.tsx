@@ -6,6 +6,7 @@ import SettingsModal from './components/SettingsModal'
 import StockChart from './components/StockChart'
 import TradingWorkspace, { openHsbc } from './components/TradingWorkspace'
 import HsbcConnectionStatus from './components/HsbcConnectionStatus'
+import OrdersPanel from './components/OrdersPanel'
 import { chime, enableAudio } from './utils/audio'
 import { candleKey, mergeCandles, mergeQuotes } from './utils/marketUpdates'
 
@@ -269,6 +270,7 @@ export default function App() {
         </div>
         <TradingWorkspace symbol={selected} quote={tradingQuote} quotes={quotes} positions={positions} selectSymbol={setSelected} onPositionsChange={handlePositionsChange} onRefreshPositions={refreshPositions} commission={settings.hsbc_commission_min} trade25Enabled={settings.hsbc_trade25_enabled} trade25RemainingUsd={settings.hsbc_trade25_remaining_usd} plans={plans} notify={notify} save={savePlan} remove={removePlan} />
       </main>}
+    {loaded && <div className="mx-auto max-w-[1920px] px-4 pb-5"><OrdersPanel /></div>}
     {showSettings && <SettingsModal settings={settings} close={closeSettings} save={saveSettings} />}
     {toast && <div role="status" className="apple-toast">{toast}</div>}
   </div>
