@@ -1,23 +1,35 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { AudioLines, BellRing, ExternalLink, Settings2, TrendingUp, X } from 'lucide-react'
-import { api, errorText, fmt, sourceNames, type AlertDraft, type AlertEvent, type AlertItem, type CandleSeries, type CrossPrediction, type Interval, type Plan, type PlanDraft, type Position, type Quote, type QuoteUpdate, type Settings, type WatchlistItem, type HsbcStatus } from './api'
+import { AudioLines, BellRing, ExternalLink, Moon, Settings2, Sun, WandSparkles, X } from 'lucide-react'
+import { api, errorText, fmt, sourceNames, type AlertDraft, type AlertEvent, type AlertItem, type CandleSeries, type CrossPrediction, type Interval, type Plan, type Position, type Quote, type QuoteUpdate, type Settings, type WatchlistItem, type HsbcStatus } from './api'
 import { AlertsPanel, Snapshot, SourceBadge, Watchlist } from './components/MarketPanels'
 import SettingsModal from './components/SettingsModal'
 import StockChart from './components/StockChart'
 import TradingWorkspace, { openHsbc } from './components/TradingWorkspace'
 import HsbcConnectionStatus from './components/HsbcConnectionStatus'
 import OrdersPanel from './components/OrdersPanel'
+import PendingOrdersCard from './components/PendingOrdersCard'
 import { chime, enableAudio } from './utils/audio'
 import { candleKey, mergeCandles, mergeQuotes } from './utils/marketUpdates'
+import './terminal-motion.css'
 
 const initialSettings: Settings = { proxy_url: 'http://127.0.0.1:7890', finnhub_api_key: '', alpaca_api_key: '', alpaca_api_secret: '', data_source: 'auto', refresh_interval_sec: 3, color_scheme: 'us', time_zone: 'et', hsbc_commission_min: 18, hsbc_trade25_enabled: false, hsbc_trade25_remaining_usd: 32000 }
 const encoded = encodeURIComponent
 
 export default function App() {
+  const desktop = Boolean(window.screenerDesktop)
+  const [desktopTheme, setDesktopTheme] = useState<'dark' | 'light'>(() => {
+    try { return localStorage.getItem('screener_desktop_theme') === 'light' ? 'light' : 'dark' } catch { return 'dark' }
+  })
+  const toggleTheme = () => setDesktopTheme(current => {
+    const next = current === 'dark' ? 'light' : 'dark'
+    try { localStorage.setItem('screener_desktop_theme', next) } catch { /* 存储不可用时本次切换仍然生效。 */ }
+    return next
+  })
   const [settings, setSettings] = useState(initialSettings), [loaded, setLoaded] = useState(false), [showSettings, setShowSettings] = useState(false)
   const [items, setItems] = useState<WatchlistItem[]>([]), [alerts, setAlerts] = useState<AlertItem[]>([]), [plans, setPlans] = useState<Plan[]>([])
   const [positions, setPositions] = useState<Position[]>([])
   const [quotes, setQuotes] = useState<Record<string, Quote>>({}), [selected, setSelected] = useState('AAPL')
+  const [loadingQuoteSymbol, setLoadingQuoteSymbol] = useState<string | null>(null)
   const [interval, setInterval] = useState<Interval>('5m')
   const [indicators, setIndicators] = useState<string[]>(['MA5', 'MA20', '成交量', 'MACD'])
   const [candleCache, setCandleCache] = useState<Record<string, CandleSeries>>({}), [chartError, setChartError] = useState<{ key: string; message: string }>()
@@ -58,11 +70,38 @@ export default function App() {
       } catch {
         if (!signal.aborted) { setHsbcStatus(null); setHsbcStatusUnavailable(true) }
       } finally {
-        if (!signal.aborted) timer = window.setTimeout(refreshHsbcStatus, 15_000)
+        if (!signal.aborted) timer = window.setTimeout(refreshHsbcStatus, 60_000)
       }
     }
     void refreshHsbcStatus()
     return () => { controller.abort(); clearTimeout(timer) }
+  }, [loaded])
+
+  useEffect(() => {
+    if (!loaded) return
+    let disposed = false, timer = 0, socket: WebSocket | undefined, delay = 1000
+    const connect = () => {
+      const url = new URL('/ws/hsbc-status', location.href)
+      url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
+      socket = new WebSocket(url)
+      socket.onopen = () => { delay = 1000 }
+      socket.onmessage = event => {
+        if (disposed) return
+        try {
+          const status = JSON.parse(event.data) as HsbcStatus
+          if (!['connected', 'expired', 'unknown'].includes(status.status)) return
+          setHsbcStatus(status); setHsbcStatusUnavailable(false)
+        } catch { /* 保留定时读取作为状态推送中断时的兜底。 */ }
+      }
+      socket.onclose = () => {
+        if (disposed) return
+        timer = window.setTimeout(connect, delay)
+        delay = Math.min(delay * 2, 30_000)
+      }
+      socket.onerror = () => socket?.close()
+    }
+    connect()
+    return () => { disposed = true; window.clearTimeout(timer); socket?.close() }
   }, [loaded])
 
   useEffect(() => {
@@ -106,10 +145,17 @@ export default function App() {
     if (!loaded) return
     const controller = new AbortController(), signal = controller.signal
     let timer = 0
+    let requested = false
+    setLoadingQuoteSymbol(null)
     async function refresh() {
       const at = Date.now()
+      let showLoading = false
       try {
         if (!connected || !watched || at - lastWs.current > Math.max(4500, refresh_interval_sec * 2000)) {
+          // 只在此轮首次请求时标记加载，后台轮询继续保留上次报价。
+          showLoading = !requested
+          requested = true
+          if (showLoading) setLoadingQuoteSymbol(selected)
           // 批量接口每次最多 50 个；推送已到达时不覆盖比该请求更新的自选快照。
           const batches = await Promise.all(Array.from({ length: Math.ceil(symbols.length / 50) }, (_, i) =>
             api<Quote[]>(`/quotes?symbols=${encoded(symbols.slice(i * 50, (i + 1) * 50).join(','))}`, 'GET', undefined, signal)))
@@ -119,7 +165,12 @@ export default function App() {
           }
         }
       } catch { /* WebSocket 重连与 REST 轮询各自恢复。 */ }
-      finally { if (!signal.aborted) timer = window.setTimeout(refresh, refresh_interval_sec * 1000) }
+      finally {
+        if (!signal.aborted) {
+          if (showLoading) setLoadingQuoteSymbol(null)
+          timer = window.setTimeout(refresh, refresh_interval_sec * 1000)
+        }
+      }
     }
     void refresh()
     return () => { controller.abort(); clearTimeout(timer) }
@@ -227,12 +278,6 @@ export default function App() {
       }
     } catch (error) { notify(errorText(error)) }
   }, [notify])
-  const savePlan = useCallback(async (draft: PlanDraft) => {
-    try {
-      const plan = await api<Plan>('/trade-plans', 'POST', draft)
-      setPlans(current => [plan, ...current]); notify('交易计划已保存')
-    } catch (error) { notify(errorText(error)) }
-  }, [notify])
   const removePlan = useCallback(async (id: number) => {
     try { await api(`/trade-plans/${id}`, 'DELETE'); setPlans(current => current.filter(plan => plan.id !== id)) }
     catch (error) { notify(errorText(error)) }
@@ -242,35 +287,48 @@ export default function App() {
   const removeAlert = useCallback((id: number) => void changeAlert(id, false), [changeAlert])
   const closeSettings = useCallback(() => setShowSettings(false), [])
   const quote = quotes[selected]
-  const { price, source, bid, ask } = quote ?? {}
-  const tradingQuote = useMemo(() => source && price != null ? { source, price, bid, ask } : undefined, [source, price, bid, ask])
+  const { source } = quote ?? {}
   const latest = hits[0]
-  return <div className="min-h-screen" data-scheme={settings.color_scheme}>
+  return <div className="min-h-screen" data-scheme={settings.color_scheme} data-desktop-theme={desktop ? desktopTheme : undefined}>
     <header className="terminal-header">
-      <div className="flex items-center gap-2.5"><div className="terminal-mark"><TrendingUp size={19} /></div><div><h1 className="text-sm font-semibold tracking-wide text-slate-100">美股看盘 · 汇丰香港</h1><p className="text-[10px] tracking-wider text-slate-400">双工作区 A / B · US MARKET TERMINAL</p></div></div>
-      <div className="flex items-center gap-2"><SourceBadge source={source} /><span className="connection-status" title="WebSocket 连接状态"><i className={`h-1.5 w-1.5 rounded-full ${connected ? 'bg-[#30d158] shadow-[0_0_8px_rgba(48,209,88,0.7)]' : 'bg-slate-500'}`} />{connected ? '推送已连接' : '推送未连接'}</span><HsbcConnectionStatus status={hsbcStatus} unavailable={hsbcStatusUnavailable} /></div>
-      <div className="ml-auto flex flex-wrap gap-2">
+      <div className="flex items-center gap-2.5">
+        <img className="terminal-mark" src="/app-logo.png" width={36} height={36} alt="" />
+        <h1 className="text-sm font-semibold tracking-wide text-slate-100">美股看盘</h1>
+      </div>
+      <div className="terminal-status"><SourceBadge source={source} /><span className="connection-status" title="WebSocket 连接状态"><i className={`h-1.5 w-1.5 rounded-full ${connected ? 'bg-[#30d158] shadow-[0_0_8px_rgba(48,209,88,0.7)]' : 'bg-slate-500'}`} />{connected ? '推送已连接' : '推送未连接'}</span><HsbcConnectionStatus status={hsbcStatus} unavailable={hsbcStatusUnavailable} /></div>
+      <div className="terminal-actions">
+        {desktop && <button className="button desktop-theme-toggle" onClick={toggleTheme} aria-label={desktopTheme === 'dark' ? '切换浅色主题' : '切换深色主题'}>{desktopTheme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}{desktopTheme === 'dark' ? '浅色' : '深色'}</button>}
         <button className="button" aria-pressed={sound} onClick={async () => {
           try { await enableAudio(); setSound(true); chime('timer'); notify('提示音已启用') }
           catch { notify('浏览器未允许播放提示音') }
         }}><AudioLines size={14} /> {sound ? '提示音已启用' : '启用提示音'}</button>
         <button className="button" disabled={!loaded || switching} onClick={() => void toggleColors()}>{settings.color_scheme === 'us' ? '美股 · 绿涨红跌' : 'A 股 · 红涨绿跌'}</button>
-        <button className="hsbc" onClick={() => openHsbc(notify)}><ExternalLink size={15} /> 右半屏打开汇丰网银</button>
+        <button className="hsbc" title={desktop ? "在 Chrome 打开汇丰网银" : "右半屏打开汇丰网银"} onClick={() => openHsbc(notify)}><ExternalLink size={14} /> 汇丰网银</button>
         <button className="button" disabled={!loaded || switching} onClick={() => setShowSettings(true)}><Settings2 size={15} /> 设置</button>
+        <a className="button" href="?motion#spotlight" aria-label="动效演示" title="动效演示"><WandSparkles size={15} /></a>
       </div>
     </header>
-    {latest && <div role="alert" className="apple-alert-banner"><BellRing size={17} className="shrink-0 text-amber-300" /> <span className="flex-1">{latest.quote.symbol} 预警触发：最新 ${fmt(latest.quote.price)} {latest.alert.condition === 'above' ? '≥' : '≤'} ${fmt(latest.alert.target_price, 4)} · {sourceNames[latest.quote.source]}{latest.alert.note && ` · ${latest.alert.note}`}{hits.length > 1 && `（另有 ${hits.length - 1} 条）`}</span><button className="icon" onClick={() => setHits(current => current.slice(1))} aria-label="关闭当前预警横幅"><X size={17} /></button></div>}
+    {latest && <div role="alert" className="apple-alert-banner">
+      <span className="terminal-alert-entry flex min-w-0 flex-1 items-center gap-2.5" key={`${latest.alert.id}-${latest.quote.updated_at}`}>
+        <BellRing size={17} className="shrink-0 text-amber-300" />
+        <span className="break-words min-w-0">{latest.quote.symbol} 预警触发：最新 ${fmt(latest.quote.price)} {latest.alert.condition === 'above' ? '≥' : '≤'} ${fmt(latest.alert.target_price, 4)} · {sourceNames[latest.quote.source]}{latest.alert.note && ` · ${latest.alert.note}`}{hits.length > 1 && `（另有 ${hits.length - 1} 条）`}</span>
+      </span>
+      <button className="icon" onClick={() => setHits(current => current.slice(1))} aria-label="关闭当前预警横幅"><X size={17} /></button>
+    </div>}
     {!loaded ? <div className="p-6 text-sm text-slate-300">{bootError ? <><p role="alert">无法连接本地服务：{bootError}</p><button className="button mt-3" onClick={() => setReload(current => current + 1)}>重试</button></> : '正在连接本地看盘服务…'}</div> :
       <main className="workspace mx-auto grid max-w-[1920px] gap-4 p-4">
-        <Watchlist items={items} selected={selected} quotes={quotes} select={setSelected} add={addSymbol} remove={removeSymbol} />
-        <div className="market min-w-0 space-y-4">
-          <Snapshot quote={quote} symbol={selected} timeZone={settings.time_zone} prediction={prediction} />
-          <StockChart series={candleCache[key] ?? null} interval={interval} setInterval={setInterval} scheme={settings.color_scheme} timeZone={settings.time_zone} triggerPrice={prediction && (prediction.signal_type === 'PRE_GOLDEN_CROSS' || prediction.signal_type === 'PRE_DEATH_CROSS') ? prediction.trigger_price : null} costPrice={selectedPosition?.avg_cost ?? null} onIndicatorsChange={setIndicators} error={chartError?.key === key ? chartError.message : ''} />
-          <AlertsPanel key={selected} symbol={selected} alerts={selectedAlerts} add={addAlert} reset={resetAlert} remove={removeAlert} />
+        <div className="sidebar min-w-0">
+          <Watchlist items={items} selected={selected} quotes={quotes} select={setSelected} add={addSymbol} remove={removeSymbol} />
+          <PendingOrdersCard />
+          <div className="sidebar-alerts"><AlertsPanel key={selected} symbol={selected} alerts={selectedAlerts} add={addAlert} reset={resetAlert} remove={removeAlert} /></div>
         </div>
-        <TradingWorkspace symbol={selected} quote={tradingQuote} quotes={quotes} positions={positions} selectSymbol={setSelected} onPositionsChange={handlePositionsChange} onRefreshPositions={refreshPositions} commission={settings.hsbc_commission_min} trade25Enabled={settings.hsbc_trade25_enabled} trade25RemainingUsd={settings.hsbc_trade25_remaining_usd} plans={plans} notify={notify} save={savePlan} remove={removePlan} />
+        <div className="market min-w-0">
+          <Snapshot quote={quote} loading={loadingQuoteSymbol === selected} symbol={selected} timeZone={settings.time_zone} prediction={prediction} />
+          <StockChart series={candleCache[key] ?? null} interval={interval} setInterval={setInterval} scheme={settings.color_scheme} theme={desktop ? desktopTheme : undefined} timeZone={settings.time_zone} triggerPrice={prediction && (prediction.signal_type === 'PRE_GOLDEN_CROSS' || prediction.signal_type === 'PRE_DEATH_CROSS') ? prediction.trigger_price : null} costPrice={selectedPosition?.avg_cost ?? null} onIndicatorsChange={setIndicators} error={chartError?.key === key ? chartError.message : ''} />
+          <OrdersPanel />
+        </div>
+        <TradingWorkspace symbol={selected} quotes={quotes} positions={positions} selectSymbol={setSelected} onPositionsChange={handlePositionsChange} onRefreshPositions={refreshPositions} plans={plans} notify={notify} remove={removePlan} />
       </main>}
-    {loaded && <div className="mx-auto max-w-[1920px] px-4 pb-5"><OrdersPanel /></div>}
     {showSettings && <SettingsModal settings={settings} close={closeSettings} save={saveSettings} />}
     {toast && <div role="status" className="apple-toast">{toast}</div>}
   </div>

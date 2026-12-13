@@ -1,17 +1,18 @@
 import { memo, useState, type FormEvent } from 'react'
-import { Activity, Bell, List, Pin, Plus, RotateCcw, Search, Trash2 } from 'lucide-react'
+import { Bell, List, Pin, Plus, RotateCcw, Search, Trash2 } from 'lucide-react'
 import { fmt, signed, sourceNames, timeZones, trend, type AlertDraft, type AlertItem, type CrossPrediction, type Quote, type TimeZoneMode, type WatchlistItem } from '../api'
 import { CrossPredictorCard } from './CrossPredictorCard'
 import { PriceFlip } from './PriceFlip'
+import { moveQuoteSpotlight } from './TerminalMotion'
 
 export function SourceBadge({ source, short = false }: { source?: Quote['source']; short?: boolean }) {
   return <span className={`source ${source === 'mock' ? 'source-mock' : source ? 'source-live' : ''}`}>{source ? short ? { alpaca: 'ALPACA', yahoo: 'YAHOO', finnhub: 'FINN', mock: 'MOCK' }[source] : sourceNames[source] : '等待数据'}</span>
 }
 
-const WatchRow = memo(function WatchRow({ symbol, selected, quote, select, remove }: {
-  symbol: string; selected: boolean; quote?: Quote; select: (symbol: string) => void; remove: (symbol: string) => void;
+const WatchRow = memo(function WatchRow({ symbol, selected, quote, enterDelay, select, remove }: {
+  symbol: string; selected: boolean; quote?: Quote; enterDelay: number; select: (symbol: string) => void; remove: (symbol: string) => void;
 }) {
-  return <li className="watch-row" data-selected={selected}>
+  return <li className="watch-row" data-selected={selected} style={{ animationDelay: `${enterDelay}ms` }}>
     <button className="watch-select" onClick={() => select(symbol)} aria-pressed={selected}>
       <span className="min-w-0">
         <b className="block truncate text-[15px] font-semibold tracking-tight text-white" title={symbol}>{symbol}</b>
@@ -47,10 +48,10 @@ export const Watchlist = memo(function Watchlist({ items, selected, quotes, sele
       <button className="button !px-2.5" aria-label="添加到自选股" disabled={busy}><Plus size={15} /></button>
     </form>
     <ul className="watch-list">
-      {items.map(({ symbol }) => <WatchRow key={symbol} symbol={symbol} selected={selected === symbol} quote={quotes[symbol]} select={select} remove={remove} />)}
+      {items.map(({ symbol }, index) => <WatchRow key={symbol} symbol={symbol} selected={selected === symbol} quote={quotes[symbol]} enterDelay={Math.min(index, 5) * 50} select={select} remove={remove} />)}
     </ul>
     {!items.length && <p className="muted p-4">添加股票代码开始看盘。</p>}
-    <p className="muted border-t border-white/[0.06] px-4 py-3">USD · 行情可有延迟，以券商报价为准。</p>
+    <p className="muted border-t border-white/[0.06] px-4 py-3">行情可能延迟，以券商报价为准。</p>
   </section>
 }, (a, b) => a.items === b.items && a.selected === b.selected && a.select === b.select && a.add === b.add && a.remove === b.remove &&
   (a.quotes === b.quotes || a.items.every(({ symbol }) => a.quotes[symbol] === b.quotes[symbol])))
@@ -62,7 +63,7 @@ const quoteTime = {
   cn: new Intl.DateTimeFormat('zh-CN', { timeZone: timeZones.cn.zone, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }),
 }
 
-export const Snapshot = memo(function Snapshot({ symbol, quote, timeZone = 'et', prediction = null }: { symbol: string; quote?: Quote; timeZone?: TimeZoneMode; prediction?: CrossPrediction | null }) {
+export const Snapshot = memo(function Snapshot({ symbol, quote, loading = false, timeZone = 'et', prediction = null }: { symbol: string; quote?: Quote; loading?: boolean; timeZone?: TimeZoneMode; prediction?: CrossPrediction | null }) {
   const [pinned, setPinned] = useState(() => {
     try { return localStorage.getItem('snapshot_pinned') === '1' } catch { return false }
   })
@@ -73,9 +74,10 @@ export const Snapshot = memo(function Snapshot({ symbol, quote, timeZone = 'et',
   })
   const total = (quote?.bid_size ?? 0) + (quote?.ask_size ?? 0)
   const demand = total && quote?.bid_size != null && quote.ask_size != null ? quote.bid_size / total * 100 : null
-  return <section className={`panel overflow-hidden ${pinned ? 'snapshot-sticky' : ''}`}>
-    <div className="panel-title">
-      <Activity size={16} /> 行情摘要
+  return <section className={`panel snapshot-panel overflow-hidden ${pinned ? 'snapshot-sticky' : ''}`}>
+    <div className="snapshot-meta">
+      <h2 className="text-xl font-bold">{symbol}</h2>
+      <span className="muted">USD · 美股</span>
       <span className="ml-auto text-xs text-slate-400">{quote ? `${quoteTime[timeZone].format(new Date(quote.updated_at))} ${timeZones[timeZone].short}` : '—'}</span>
       <button
         type="button"
@@ -88,27 +90,24 @@ export const Snapshot = memo(function Snapshot({ symbol, quote, timeZone = 'et',
         <Pin size={14} className={pinned ? 'fill-current' : ''} />
       </button>
     </div>
-    <div className="snapshot-hero">
+    <div className="snapshot-hero snapshot-spotlight" onPointerMove={moveQuoteSpotlight}>
       <div className="min-w-0">
-        <div className="mb-1.5 flex items-baseline gap-2">
-          <h2 className="text-2xl font-bold tracking-tight text-white">{symbol}</h2>
-          <span className="text-xs font-medium text-zinc-400">USD · 美股</span>
-        </div>
-        <div className="flex flex-wrap items-baseline gap-3">
+        {loading && !quote ? <div className="snapshot-price-loading" role="status">
+          <span className="sr-only">正在加载 {symbol} 行情</span><span className="snapshot-shimmer" aria-hidden="true" />
+        </div> : <div className="flex flex-wrap items-baseline gap-3">
           <p className="snapshot-price font-bold leading-none text-white"><PriceFlip key={symbol} value={quote?.price} /></p>
           <div className="flex items-center gap-2">
             <span className={`font-mono text-sm font-semibold ${trend(quote?.change)}`}>{signed(quote?.change)}</span>
             <span className={`change-pill font-mono text-xs ${trend(quote?.change)}`}>{signed(quote?.change_percent, '%')}</span>
           </div>
-        </div>
+        </div>}
       </div>
-
-      <div className="ml-auto flex w-full min-w-[230px] flex-1 flex-col gap-2 sm:max-w-[400px]">
+      <div className="snapshot-book">
         <div className="flex items-center justify-between gap-2">
           <span className="text-xs font-semibold text-zinc-300">L1 盘口</span>
           <SourceBadge source={quote?.source} />
         </div>
-        <div className="order-book rounded-2xl border border-white/[0.07] bg-white/[0.03] px-3.5 py-2.5">
+        <div className="order-book">
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
             <span className="rise">买一 {fmt(quote?.bid, 4)} / {fmt(quote?.bid_size, 0)}</span>
             <span className="fall">卖一 {fmt(quote?.ask, 4)} / {fmt(quote?.ask_size, 0)}</span>

@@ -21,3 +21,5 @@ ul { padding-left: 18px; max-height: 160px; overflow: auto }
 #dismiss { width: 100%; margin-top: 6px }
 .message { min-height: 18px; color: #bae6fd }
 footer { border-top: 1px solid #263449; padding-top: 9px }
+#debug-logs { max-height: 180px; padding-left: 0; list-style: none; color: #cbd5e1 }
+#debug-logs li { padding: 5px 0; border-bottom: 1px solid #263449; overflow-wrap: anywhere }

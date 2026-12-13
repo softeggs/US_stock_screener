@@ -1,8 +1,22 @@
 const $ = selector => document.querySelector(selector)
 const labels = { connected: '汇丰已连接', expired: '会话已过期', unknown: '状态未知' }
 const diffLabels = { added: '新增', removed: '当前页面未显示', changed: '数量/成本有变化' }
+const logLabels = { monitor_started: '页面自动续签监测已启动', keepalive_detected: '检测到超时提示，已安排点击', keepalive_clicked: '已执行点击', keepalive_closed: '点击后按钮不再匹配（未验证续签）', keepalive_cancelled: '提示提前消失或变化，已取消点击', keepalive_changed: '点击前提示已变化，未点击', keepalive_click_failed: '点击执行失败', background_started: '已启动后台检查', background_stopped: '已停止后台检查', background_check_ok: '后台检查完成', background_check_failed: '后台检查失败并停止' }
+Object.assign(logLabels, { keepalive_started: '自动续签计时已启动', keepalive_stopped: '自动续签已手动停止', keepalive_expired: '自动续签已达到时长上限' })
+for (const [mode, modeLabel] of [['auto', '自动'], ['manual', '手动']]) {
+  for (const [kind, kindLabel] of [['holdings', '持仓'], ['orders', '订单']]) {
+    for (const [result, resultLabel] of [['start', '开始读取'], ['ok', '读取完成'], ['incomplete', '读取结果不完整'], ['failed', '读取失败']]) {
+      logLabels[`${mode}_${kind}_${result}`] = `${modeLabel}${kindLabel}采集：${resultLabel}`
+    }
+  }
+}
+let displayedState = {}
 
 function render(state) {
+  displayedState = state
+  $('#start-background').hidden = Boolean(state.backgroundEnabled)
+  $('#stop-background').hidden = !state.backgroundEnabled
+  $('#background-status').textContent = state.backgroundError ? `等待重新登录或检查：${state.backgroundError}` : state.backgroundEnabled ? '后台检查已启用，等待确认登录后采集' : '后台检查未启用'
   const result = state.lastResult
   const status = result?.status || 'unknown'
   $('#connection').textContent = labels[status] || labels.unknown
@@ -11,6 +25,7 @@ function render(state) {
   $('#interval').value = String(state.intervalMinutes || 1)
   const pending = state.pending
   $('#diff-section').hidden = !pending
+  $('#confirm').disabled = Boolean(pending && JSON.stringify(pending.positions) !== JSON.stringify(result?.positions))
   $('#diff-list').replaceChildren()
   if (pending) {
     for (const item of pending.diff) {
@@ -22,13 +37,15 @@ function render(state) {
   const hasCurrent = !pending && result?.status === 'connected' && Array.isArray(result.positions) && result.positions.length > 0
   $('#manual-sync-section').hidden = !hasCurrent
   if (hasCurrent) {
-    $('#current-summary').textContent = `当前页面已识别 ${result.positions.length} 项持仓（仅手动点击才写入本地）`
+    $('#current-summary').textContent = `当前页面已识别 ${result.positions.length} 项持仓；后台检查通过后自动同步`
   }
   $('#message').textContent = state.lastError || ''
   const pendingOrders = state.orderPending
   const orderResult = state.orderResult
   $('#order-list').replaceChildren()
-  $('#sync-orders').hidden = !pendingOrders?.rows?.length
+  $('#sync-orders').hidden = !pendingOrders?.rows?.length || !orderResult?.ok || JSON.stringify(pendingOrders.rows) !== JSON.stringify(orderResult.rows)
+  $('#review-latest-orders').hidden = !pendingOrders || !orderResult?.ok || JSON.stringify(pendingOrders.rows) === JSON.stringify(orderResult.rows)
+  $('#dismiss-orders').hidden = !pendingOrders
   if (orderResult?.preview?.length) {
     $('#order-preview').textContent = `当前页识别 ${orderResult.visibleCount} 行，完整 ${orderResult.rows.length} 项；${pendingOrders ? '请核对后确认同步' : '存在问题，禁止同步'}`
     for (const order of orderResult.preview) {
@@ -43,10 +60,72 @@ function render(state) {
   $('#order-message').textContent = state.orderError || ''
 }
 
+$('#start-background').addEventListener('click', async () => {
+  $('#start-background').disabled = true
+  $('#background-status').textContent = '正在启动后台检查…'
+  const response = await chrome.runtime.sendMessage({ type: 'START_BACKGROUND' })
+  await refresh()
+  if (!response?.ok) $('#background-status').textContent = response?.error || '启动失败'
+  $('#start-background').disabled = false
+})
+
+$('#stop-background').addEventListener('click', async () => {
+  $('#stop-background').disabled = true
+  await chrome.runtime.sendMessage({ type: 'STOP_BACKGROUND' })
+  await refresh()
+  $('#stop-background').disabled = false
+})
+
 async function refresh() {
   const state = await chrome.runtime.sendMessage({ type: 'GET_STATE' })
   render(state || {})
+  await refreshLogs()
+  await refreshKeepalive()
 }
+
+async function refreshKeepalive(updateSelection = true) {
+  const { keepaliveHours = 1, keepaliveUntil = 0 } = await chrome.storage.local.get(['keepaliveHours', 'keepaliveUntil'])
+  if (updateSelection) $('#keepalive-hours').value = String(keepaliveHours)
+  const active = keepaliveUntil > Date.now()
+  $('#keepalive-status').textContent = active ? `已启用，截止 ${new Date(keepaliveUntil).toLocaleString()}` : keepaliveUntil ? '已达到时长上限，请重新启动' : '自动续签已停止'
+  $('#stop-keepalive').disabled = !active
+}
+
+$('#start-keepalive').addEventListener('click', async () => {
+  const result = await chrome.runtime.sendMessage({ type: 'START_KEEPALIVE', hours: Number($('#keepalive-hours').value) })
+  await refreshKeepalive()
+  if (!result?.ok) $('#keepalive-status').textContent = result?.error || '启动失败'
+})
+$('#stop-keepalive').addEventListener('click', async () => {
+  const result = await chrome.runtime.sendMessage({ type: 'STOP_KEEPALIVE' })
+  await refreshKeepalive()
+  if (!result?.ok) $('#keepalive-status').textContent = result?.error || '停止失败'
+})
+setInterval(() => { void refreshKeepalive(false) }, 10000)
+
+async function refreshLogs() {
+  const { debugLogs = [] } = await chrome.storage.local.get(['debugLogs'])
+  const list = $('#debug-logs')
+  list.replaceChildren()
+  for (const entry of [...debugLogs].reverse()) {
+    const li = document.createElement('li')
+    const delay = Number.isInteger(entry.delayMs) ? `（延迟 ${(entry.delayMs / 1000).toFixed(2)} 秒）` : ''
+    li.textContent = `${new Date(entry.time).toLocaleString()} · ${entry.dashboard ? '网银主页 · ' : ''}${logLabels[entry.event] || '未知事件'}${delay}`
+    list.append(li)
+  }
+  $('#log-status').textContent = debugLogs.length ? `共 ${debugLogs.length} 条` : '暂无日志'
+}
+
+$('#refresh-logs').addEventListener('click', () => { void refreshLogs() })
+$('#clear-logs').addEventListener('click', async () => {
+  const result = await chrome.runtime.sendMessage({ type: 'CLEAR_DEBUG_LOGS' })
+  await refreshLogs()
+  if (!result?.ok) $('#log-status').textContent = '清除失败'
+})
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && changes.debugLogs) void refreshLogs()
+  if (area === 'local' && (changes.keepaliveHours || changes.keepaliveUntil)) void refreshKeepalive()
+})
 
 $('#interval').addEventListener('change', async event => {
   const intervalMinutes = Math.max(1, Math.min(60, Number(event.target.value) || 1))
@@ -63,7 +142,7 @@ $('#check').addEventListener('click', async () => {
 $('#confirm').addEventListener('click', async () => {
   $('#confirm').disabled = true
   $('#message').textContent = '正在同步…'
-  const response = await chrome.runtime.sendMessage({ type: 'SYNC_PENDING' })
+  const response = await chrome.runtime.sendMessage({ type: 'SYNC_PENDING', expected: JSON.stringify(displayedState.pending?.positions) })
   $('#message').textContent = response?.ok ? `已同步 ${response.result.synced} 项持仓` : response?.error || '同步失败'
   await refresh()
   $('#confirm').disabled = false
@@ -77,7 +156,7 @@ $('#dismiss').addEventListener('click', async () => {
 $('#sync-current').addEventListener('click', async () => {
   $('#sync-current').disabled = true
   $('#message').textContent = '正在同步当前持仓…'
-  const response = await chrome.runtime.sendMessage({ type: 'SYNC_CURRENT' })
+  const response = await chrome.runtime.sendMessage({ type: 'SYNC_CURRENT', expected: JSON.stringify(displayedState.lastResult?.positions) })
   $('#message').textContent = response?.ok ? `已同步 ${response.result.synced} 项持仓` : response?.error || '同步失败'
   await refresh()
   $('#sync-current').disabled = false
@@ -101,12 +180,23 @@ $('#check-order-detail').addEventListener('click', async () => {
 $('#sync-orders').addEventListener('click', async () => {
   $('#sync-orders').disabled = true
   $('#order-message').textContent = '正在写入本地订单…'
-  const response = await chrome.runtime.sendMessage({ type: 'SYNC_ORDERS' })
+  const response = await chrome.runtime.sendMessage({ type: 'SYNC_ORDERS', expected: JSON.stringify(displayedState.orderPending?.rows) })
   $('#order-message').textContent = response?.ok
     ? `同步完成：新增 ${response.result.inserted}，更新 ${response.result.updated}，未变化 ${response.result.unchanged}`
     : response?.error || '同步失败'
   await refresh()
   $('#sync-orders').disabled = false
+})
+
+$('#dismiss-orders').addEventListener('click', async () => {
+  await chrome.storage.local.remove('orderPending')
+  await refresh()
+})
+
+$('#review-latest-orders').addEventListener('click', async () => {
+  const response = await chrome.runtime.sendMessage({ type: 'REVIEW_LATEST_ORDERS', expected: JSON.stringify(displayedState.orderResult?.rows) })
+  await refresh()
+  $('#order-message').textContent = response?.ok ? '已切换到最新预览，请核对后确认同步' : response?.error || '无法切换预览'
 })
 
 void refresh()

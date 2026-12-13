@@ -1,0 +1,113 @@
+.snapshot-price-loading { display: flex; align-items: center; min-height: clamp(2.35rem, 4.4vw, 3.25rem); }
+.snapshot-shimmer {
+  position: relative;
+  display: block;
+  width: clamp(5rem, 13vw, 9rem);
+  height: clamp(1.35rem, 3vw, 2rem);
+  border-radius: .45rem;
+  overflow: clip;
+  background: var(--terminal-border);
+}
+.terminal-count { display: inline-grid; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.terminal-count > span:not(.sr-only) { grid-area: 1 / 1; }
+.terminal-count-reserve { visibility: hidden; }
+
+.orders-reading {
+  color: var(--desktop-text, var(--terminal-text));
+  background: var(--desktop-inset, var(--terminal-inset));
+  border-block: 1px solid var(--desktop-border, var(--terminal-border));
+}
+.orders-reading-content {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .35rem 1rem;
+  padding: .6rem .85rem;
+  font-size: .75rem;
+}
+.orders-reading-title, .orders-reading-quantity { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .6rem; }
+.orders-reading-title > span, .orders-reading-quantity { color: var(--desktop-muted, var(--terminal-muted)); }
+.orders-reading-quantity progress {
+  appearance: none;
+  width: 5rem;
+  height: .3rem;
+  border: 0;
+  border-radius: 999px;
+  background: var(--order-track, var(--terminal-border));
+  accent-color: #37ae9c;
+}
+.orders-reading-quantity progress::-webkit-progress-bar { border-radius: inherit; background: var(--order-track, var(--terminal-border)); }
+.orders-reading-quantity progress::-webkit-progress-value { border-radius: inherit; background: #37ae9c; }
+.orders-reading-quantity progress::-moz-progress-bar { border-radius: inherit; background: #37ae9c; }
+.orders-details-scroll { max-height: min(50vh, 23rem); overflow: auto; }
+.orders-details-scroll:focus-visible { outline-offset: -2px; }
+.orders-details-scroll thead { position: sticky; z-index: 1; top: 0; }
+.orders-details-scroll thead th { background: var(--desktop-panel, var(--terminal-panel)); }
+.orders-details-scroll tbody tr[data-reading='true'] { background: rgb(54 169 157 / .09); }
+
+[data-desktop-theme='light'] .snapshot-shimmer { background: #dae5ed; }
+[data-desktop-theme='light'] .orders-reading { --order-track: #d3e2ea; }
+
+/* 只在有限时长内移动边框上的高光，订单卡的内容与布局保持稳定。 */
+@property --pending-sweep {
+  syntax: '<angle>';
+  inherits: false;
+  initial-value: 0deg;
+}
+@keyframes terminal-pending-sweep {
+  0% { opacity: 0; --pending-sweep: 0deg; }
+  12% { opacity: 1; }
+  85% { opacity: 1; }
+  100% { opacity: 0; --pending-sweep: 360deg; }
+}
+@keyframes terminal-shimmer { to { transform: translateX(100%); } }
+@keyframes terminal-row-in { from { opacity: .25; transform: translateY(6px); } }
+@keyframes terminal-reading-in { from { opacity: .6; transform: translateY(2px); } }
+@keyframes terminal-alert-in { from { opacity: .85; transform: translateY(-5px); } }
+
+@media (prefers-reduced-motion: no-preference) {
+  @media (any-hover: hover) and (any-pointer: fine) {
+    .snapshot-spotlight { position: relative; isolation: isolate; }
+    .snapshot-spotlight::before {
+      position: absolute;
+      z-index: -1;
+      inset: 0;
+      pointer-events: none;
+      content: '';
+      background: radial-gradient(circle 170px at var(--quote-light-x, 50%) var(--quote-light-y, 50%), color-mix(in srgb, var(--terminal-accent) 22%, transparent), transparent);
+      opacity: 0;
+      transition: opacity 160ms ease-out;
+    }
+    .snapshot-spotlight:hover::before { opacity: 1; }
+  }
+  .snapshot-shimmer::after {
+    position: absolute;
+    inset: 0;
+    content: '';
+    background: linear-gradient(105deg, transparent 15%, rgb(238 234 255 / .42) 50%, transparent 85%);
+    transform: translateX(-100%);
+    animation: terminal-shimmer 850ms ease-in-out 2;
+  }
+  .watch-row { animation: terminal-row-in 190ms ease-out backwards; }
+  .watch-row:focus-within { animation: none; }
+  .orders-reading-content { animation: terminal-reading-in 160ms ease-out; }
+  .terminal-alert-entry { animation: terminal-alert-in 210ms cubic-bezier(.16, 1, .3, 1); }
+  @supports (mask-composite: exclude) {
+    .pending-card { position: relative; }
+    .pending-card[data-has-pending='true']::after {
+      position: absolute;
+      z-index: 1;
+      inset: 0;
+      padding: 1.5px;
+      border-radius: inherit;
+      pointer-events: none;
+      content: '';
+      background: conic-gradient(from var(--pending-sweep), transparent 72%, var(--terminal-accent) 92%, #f3efff 98%, transparent);
+      mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+      mask-composite: exclude;
+      opacity: 0;
+      animation: terminal-pending-sweep 3.4s linear;
+    }
+  }
+}

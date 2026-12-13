@@ -1,5 +1,9 @@
 import { memo, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
-import { Briefcase, ClipboardPaste, Lock, Pencil, Plus, RefreshCw, Terminal, Trash2, X } from 'lucide-react'
+import { Briefcase, Check, ClipboardPaste, Lock, Pencil, Plus, RefreshCw, Terminal, Trash2, X } from 'lucide-react'
+import HsbcSyncTime from './HsbcSyncTime'
+import PositionCardList from './PositionCardList'
+import { MarketValueCount, moveCardTilt } from './TerminalMotion'
+import { refreshHsbc } from '../utils/hsbcRefresh'
 import {
   api, errorText, fmt, signed, trend,
   type Position, type PositionParseCandidate, type PositionParseResponse, type PositionSyncResponse, type PositionUpsert, type Quote,
@@ -16,6 +20,75 @@ interface ModalProps {
   editing: Position | null
   close: () => void
   onSaved: (positions: Position[], message: string) => void
+}
+
+function TradePreviewModal({ position, close }: { position: Position; close: () => void }) {
+  const [side, setSide] = useState<'BUY' | 'SELL'>('BUY')
+  const [price, setPrice] = useState('')
+  const [quantity, setQuantity] = useState('1')
+  const [expiry, setExpiry] = useState('')
+  const [status, setStatus] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [requestId, setRequestId] = useState<string | null>(null)
+  const [awaitingReceipt, setAwaitingReceipt] = useState(false)
+  const closeRef = useRef(close)
+  closeRef.current = close
+
+  useEffect(() => {
+    if (!requestId) return
+    const controller = new AbortController()
+    let running = false
+    const check = async () => {
+      if (running) return
+      running = true
+      try {
+        const current = await api<{ status: string; message: string }>(`/hsbc/trade-preview/${requestId}`, 'GET', undefined, controller.signal)
+        if (controller.signal.aborted) return
+        if (current.status === 'submitted') { closeRef.current(); return }
+        if (current.status === 'ready') {
+          setBusy(false)
+          setAwaitingReceipt(true)
+          setStatus('汇丰预览已打开，请到银行页面核对并亲自确认。')
+        } else if (['failed', 'expired'].includes(current.status)) {
+          setBusy(false); setAwaitingReceipt(false); setRequestId(null)
+          setStatus(current.message || '准备失败，请重试')
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) { setBusy(false); setAwaitingReceipt(false); setRequestId(null); setStatus(errorText(error)) }
+      } finally { running = false }
+    }
+    void check()
+    const timer = window.setInterval(() => void check(), 2000)
+    return () => { controller.abort(); window.clearInterval(timer) }
+  }, [requestId])
+
+  async function prepare(event: FormEvent) {
+    event.preventDefault()
+    if (busy || awaitingReceipt) return
+    if (!Number.isFinite(Number(price)) || Number(price) <= 0 || !/^\d+(\.\d{1,3})?$/.test(price)) return setStatus('请输入大于零、最多三位小数的限价')
+    if (!/^\d+$/.test(quantity) || Number(quantity) < 1) return setStatus('请输入正整数股数')
+    if (side === 'SELL' && Number(quantity) > position.available_shares) return setStatus('数量超过本地可交易股数，请先同步持仓')
+    setBusy(true)
+    try {
+      const result = await api<{ id: string }>('/hsbc/trade-preview', 'POST', { symbol: position.symbol, side, price, quantity: Number(quantity), expiry: expiry || null })
+      setStatus('请求已创建，等待扩展打开汇丰预览…')
+      setRequestId(result.id)
+    } catch (error) { setBusy(false); setStatus(errorText(error)) }
+  }
+
+  return <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" role="dialog" aria-modal="true" aria-label={`${position.symbol} 快速买卖`}>
+    <form className="panel w-full max-w-md space-y-4 p-5" onSubmit={event => void prepare(event)}>
+      <div className="flex items-center justify-between"><strong>{position.symbol} 快速买卖</strong><button type="button" className="icon" onClick={close} disabled={busy} aria-label="关闭"><X size={16} /></button></div>
+      <label className="block">方向 <select className="input w-full" value={side} onChange={event => setSide(event.target.value as 'BUY' | 'SELL')}><option value="BUY">买入</option><option value="SELL">卖出</option></select></label>
+      <p className="muted">限价盘 · 本地可交易 {fmt(position.available_shares, 0)} 股</p>
+      <label className="block">单价（美元）<input className="input w-full" inputMode="decimal" value={price} onChange={event => setPrice(event.target.value)} required /></label>
+      <label className="block">数量（股）<input className="input w-full" inputMode="numeric" value={quantity} onChange={event => setQuantity(event.target.value)} required /></label>
+      <label className="block">有效期（留空使用银行允许的最早日期）<input className="input w-full" type="date" value={expiry} onChange={event => setExpiry(event.target.value)} /></label>
+      <p className="muted">将打开汇丰预览；最终提交须在银行页面由你确认。</p>
+      {status && <p role="status">{status}</p>}
+      <button className="button" type="submit" disabled={busy || awaitingReceipt}>{busy ? '准备中…' : awaitingReceipt ? '等待银行回执' : '准备汇丰预览'}</button>
+    </form>
+  </div>
 }
 
 function PositionSyncModal({ defaultSymbol, editing, close, onSaved }: ModalProps) {
@@ -219,6 +292,7 @@ interface PanelProps {
 }
 
 export default memo(function PositionsPanel({ positions, quotes, selected, select, onChange, onRefresh, notify }: PanelProps) {
+  const [tradePosition, setTradePosition] = useState<Position | null>(null)
   const [modalOpen, setModalOpen] = useState(false)
   const [editing, setEditing] = useState<Position | null>(null)
   const [refreshing, setRefreshing] = useState(false)
@@ -238,7 +312,9 @@ export default memo(function PositionsPanel({ positions, quotes, selected, selec
     const totalPnl = totalMv - totalCost
     const totalPnlPct = totalCost > 0 ? (totalPnl / totalCost) * 100 : 0
     return {
-      items: computed.map(item => ({ ...item, weightPct: totalMv > 0 ? (item.marketValue / totalMv) * 100 : 0 })),
+      items: new Map(computed.map(item => [
+        item.pos.symbol, { ...item, weightPct: totalMv > 0 ? (item.marketValue / totalMv) * 100 : 0 },
+      ])),
       totalMv,
       totalCost,
       totalPnl,
@@ -257,18 +333,20 @@ export default memo(function PositionsPanel({ positions, quotes, selected, selec
 
   async function handleRefresh() {
     setRefreshing(true)
-    try { await onRefresh() }
+    try { await refreshHsbc('positions'); await onRefresh(); notify('汇丰持仓检查并同步完成') }
+    catch (error) { notify(`持仓检查失败：${errorText(error)}`) }
     finally { setRefreshing(false) }
   }
 
   return <>
-    <section className="panel overflow-hidden">
+    {tradePosition && <TradePreviewModal position={tradePosition} close={() => setTradePosition(null)} />}
+    <section className="panel positions-panel overflow-hidden">
       <div className="panel-title">
         <Briefcase size={16} />
         <span>持仓监看</span>
         <span className="text-xs font-normal text-slate-400">({positions.length})</span>
         <div className="ml-auto flex items-center gap-1.5">
-          <button className="icon" title="刷新同步状态" onClick={() => void handleRefresh()} disabled={refreshing} aria-label="刷新持仓">
+          <button className="icon" title={refreshing ? '正在检查汇丰持仓' : '检查并同步汇丰持仓'} onClick={() => void handleRefresh()} disabled={refreshing} aria-label="刷新持仓">
             <RefreshCw size={13} className={refreshing ? 'animate-spin' : ''} />
           </button>
           <button className="chip active inline-flex items-center gap-1" onClick={() => { setEditing(null); setModalOpen(true) }}>
@@ -277,16 +355,18 @@ export default memo(function PositionsPanel({ positions, quotes, selected, selec
         </div>
       </div>
 
+      <div className="hsbc-sync-time-row"><HsbcSyncTime kind="positions" /></div>
+
       {positions.length === 0 ? (
         <div className="space-y-2 p-4">
           <p className="muted">尚未同步持仓。点击右上角「同步 / 录入」粘贴汇丰持仓表，或使用油猴脚本一键推送。</p>
         </div>
       ) : (
         <>
-          <div className="grid grid-cols-3 gap-2 border-b border-white/[0.06] bg-black/20 px-4 py-2.5 text-xs">
+          <div className="portfolio-summary">
             <div>
               <div className="text-[11px] text-slate-400">总市值</div>
-              <div className="font-mono text-sm font-semibold text-slate-100">${fmt(rows.totalMv)}</div>
+              <div className="font-mono text-sm font-semibold text-slate-100"><MarketValueCount value={rows.totalMv} /></div>
             </div>
             <div>
               <div className="text-[11px] text-slate-400">总成本</div>
@@ -299,43 +379,41 @@ export default memo(function PositionsPanel({ positions, quotes, selected, selec
             </div>
           </div>
 
-          <ul className="divide-y divide-white/[0.05]">
-            {rows.items.map(({ pos, livePrice, marketValue, pnl, pnlPct, frozen, weightPct }) => {
+          <PositionCardList symbols={[...rows.items.keys()]} selected={selected} renderCard={symbol => {
+              const row = rows.items.get(symbol)
+              if (!row) return null
+              const { pos, livePrice, marketValue, pnl, pnlPct, frozen, weightPct } = row
               const active = pos.symbol === selected
-              return <li key={pos.symbol} className={`space-y-1.5 px-4 py-3 text-xs transition-colors hover:bg-white/[0.03] ${active ? 'bg-sky-400/[0.06]' : ''}`}>
-                <div className="flex items-center justify-between gap-2">
-                  <button type="button" className="flex items-center gap-2 text-left" onClick={() => select(pos.symbol)}>
-                    <span className="font-mono text-sm font-semibold text-slate-100 hover:text-sky-300">{pos.symbol}</span>
-                    <span className="rounded bg-white/[0.07] px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
-                      {fmt(pos.shares, pos.shares % 1 === 0 ? 0 : 2)} 股
-                    </span>
-                    {frozen > 0 && <span className="inline-flex items-center gap-0.5 rounded bg-amber-400/15 px-1.5 py-0.5 font-mono text-[10px] text-amber-300" title="挂单冻结股数">
-                      <Lock size={10} /> 冻结 {fmt(frozen, frozen % 1 === 0 ? 0 : 2)}
-                    </span>}
-                  </button>
-                  <div className="flex items-center gap-1">
-                    <button className="icon" title="编辑持仓" aria-label={`编辑 ${pos.symbol}`} onClick={() => { setEditing(pos); setModalOpen(true) }}><Pencil size={12} /></button>
-                    <button className="icon" title="删除持仓" aria-label={`删除 ${pos.symbol}`} onClick={() => void removePosition(pos.symbol)}><Trash2 size={12} /></button>
+              return <li key={pos.symbol} className="position-card-slot" data-position-symbol={pos.symbol} onPointerMove={moveCardTilt}>
+                <article className="position-card" data-selected={active}>
+                  <header className="position-card-header">
+                    <h3><button type="button" className="position-card-symbol" aria-pressed={active} onClick={() => select(pos.symbol)}>
+                      {pos.symbol}{active && <Check size={13} aria-hidden="true" />}
+                    </button></h3>
+                    <span className="position-card-source">{sourceBadge[pos.source]}</span>
+                  </header>
+                  <div className="position-card-summary">
+                    <div className="position-card-quantity">
+                      <strong>{fmt(pos.shares, pos.shares % 1 === 0 ? 0 : 2)}</strong><span>股</span>
+                      {frozen > 0 && <span className="position-card-frozen" title="挂单冻结股数"><Lock size={11} aria-hidden="true" /> 冻结 {fmt(frozen, frozen % 1 === 0 ? 0 : 2)} 股</span>}
+                    </div>
+                    <p className={`position-card-pnl ${trend(pnl)}`}><span>未变现盈亏</span> {signed(pnl)} ({signed(pnlPct, '%')})</p>
+                    <dl className="position-card-metrics">
+                      <div><dt>成本</dt><dd>${fmt(pos.avg_cost)}</dd></div>
+                      <div><dt>现价</dt><dd>${fmt(livePrice)}</dd></div>
+                      <div><dt>市值</dt><dd>${fmt(marketValue)}</dd></div>
+                      <div><dt>持仓占比</dt><dd>{fmt(weightPct, 1)}%</dd></div>
+                    </dl>
+                    <div className="position-card-weight" aria-hidden="true"><div style={{ width: `${Math.min(100, Math.max(0, weightPct))}%` }} /></div>
                   </div>
-                </div>
-                <div className="flex items-baseline justify-between font-mono">
-                  <div className="text-slate-400">
-                    成本 <span className="text-amber-300">${fmt(pos.avg_cost)}</span> · 现价 <span className="text-slate-200">${fmt(livePrice)}</span>
-                  </div>
-                  <div className={`text-right font-medium ${trend(pnl)}`}>
-                    {signed(pnl)} ({signed(pnlPct, '%')})
-                  </div>
-                </div>
-                <div className="flex items-center justify-between text-[11px] text-slate-400">
-                  <span>市值 ${fmt(marketValue)} · 占比 {fmt(weightPct, 1)}%</span>
-                  <span className="text-[10px] text-slate-500">{sourceBadge[pos.source]}</span>
-                </div>
-                <div className="h-1 overflow-hidden rounded-full bg-white/[0.06]">
-                  <div className="h-full rounded-full bg-sky-400/60" style={{ width: `${Math.min(100, Math.max(2, weightPct))}%` }} />
-                </div>
+                  <footer className="position-card-actions">
+                    <button type="button" className="button" aria-label={`买卖 ${pos.symbol}`} onClick={() => setTradePosition(pos)}>买卖</button>
+                    <button type="button" className="icon" title="编辑持仓" aria-label={`编辑 ${pos.symbol}`} onClick={() => { setEditing(pos); setModalOpen(true) }}><Pencil size={13} /></button>
+                    <button type="button" className="icon" title="删除持仓" aria-label={`删除 ${pos.symbol}`} onClick={() => void removePosition(pos.symbol)}><Trash2 size={13} /></button>
+                  </footer>
+                </article>
               </li>
-            })}
-          </ul>
+            }} />
         </>
       )}
     </section>

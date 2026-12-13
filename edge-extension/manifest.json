@@ -1,18 +1,30 @@
 {
   "manifest_version": 3,
   "name": "HSBC Holdings and Orders Monitor for US Stock Screener",
-  "version": "0.2.0",
-  "description": "读取汇丰香港可见持仓与交易状况订单；经用户确认后同步到本机看盘工具。",
+  "version": "0.2.6",
+  "description": "读取汇丰香港可见持仓与交易状况订单，检查通过后同步到本机看盘工具。",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAk/++NR6WU0dvzQd/k3M0RQ2CBr8ThgR9xWUYM3x1comXkxcombjiXNQCLbkVUYjjREpZHUeWrwM6ykakHDTku3HHKy+oL6fWjMsjhxFy/Ht3cND8wKcYMteZKrYHnLKoU8f5w7uwRgthK1FSupqt7vaoCq6Sl3xDUiJdOPbe4nxT2P8JF1KU+mlT7m1tyOu8OBXzO3CVelAb9nx76OE+gfLLeUc4Nzw8NaE+GjUe/SUh5314xnQuLIkCSipToh+KOTo1k8kYtaxa4EcB3NJ1ahBcPjzqnzF8wWhT4djuIBauAzQyXThZdNjcnKJTOO/4KHq2ybg5HGTaTp+P8Ce51QIDAQAB",
   "permissions": ["alarms", "storage", "notifications", "activeTab", "scripting"],
   "host_permissions": [
     "https://investments4.personal-banking.hsbc.com.hk/stb/zh-hk/*",
+    "https://investments4.personal-banking.hsbc.com.hk/stb/*",
+    "https://www.hsbc.com.hk/zh-hk/online/*",
+    "https://www.hsbc.com.hk/zh-hk/auth/*",
+    "https://www.hsbc.com.hk/zh-hk/log-off/*",
     "http://127.0.0.1:8000/*"
   ],
   "background": { "service_worker": "service-worker.js" },
   "content_scripts": [{
     "matches": ["https://investments4.personal-banking.hsbc.com.hk/stb/zh-hk/*"],
     "js": ["logic.js", "content.js"],
+    "run_at": "document_idle"
+  }, {
+    "matches": ["https://www.hsbc.com.hk/zh-hk/online/*"],
+    "js": ["dashboard.js"],
+    "run_at": "document_idle"
+  }, {
+    "matches": ["https://*.hsbc.com.hk/*"],
+    "js": ["keepalive.js"],
     "run_at": "document_idle"
   }],
   "icons": { "128": "icons/icon128.png" },

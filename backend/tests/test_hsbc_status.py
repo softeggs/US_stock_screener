@@ -58,6 +58,18 @@ def test_status_report_accepts_expired_but_rejects_invalid_or_untrusted_origin(t
         assert expired.json()['status'] == 'expired'
 
 
+def test_status_change_is_pushed_immediately_without_polling(tmp_path: Path) -> None:
+    with TestClient(create_app(tmp_path, allowed_extension_origin=EXTENSION_ORIGIN)) as client:
+        with client.websocket_connect('/ws/hsbc-status', headers={'origin': 'http://127.0.0.1:5173'}) as socket:
+            assert socket.receive_json()['status'] == 'unknown'
+            response = client.post('/api/hsbc/status', headers={'origin': EXTENSION_ORIGIN},
+                                   json={'status': 'connected', 'page': 'other', 'diagnostic': 'dashboard_authenticated'})
+            assert response.status_code == 200
+            update = socket.receive_json()
+            assert update['status'] == 'connected'
+            assert update['page'] == 'other'
+
+
 def test_status_report_rejects_disallowed_origin_when_configured(tmp_path: Path) -> None:
     app = create_app(tmp_path, allowed_extension_origin='chrome-extension://approvedextensionid000000000000')
     with TestClient(app) as client:
