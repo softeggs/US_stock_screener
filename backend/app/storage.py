@@ -63,6 +63,9 @@ class Storage:
                     currency TEXT NOT NULL, first_seen_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS hsbc_sync_times (
+                    kind TEXT PRIMARY KEY, synced_at TEXT NOT NULL
+                );
             ''')
             # 用户主动清空自选后不应被下一次启动重新填满。
             if db.execute('PRAGMA user_version').fetchone()[0] == 0:
@@ -185,6 +188,9 @@ class Storage:
                         note = excluded.note,
                         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
                 ''', (item.symbol, item.shares, available, item.avg_cost, item.source, item.note))
+            # 同步时间与数据写入同一事务，失败或手工编辑不会伪装为成功同步。
+            if items and all(item.source == 'hsbc_sync' for item in items):
+                db.execute("INSERT INTO hsbc_sync_times(kind, synced_at) VALUES ('positions', ?) ON CONFLICT(kind) DO UPDATE SET synced_at=excluded.synced_at", (datetime.now(UTC).isoformat(),))
             return [PositionItem(**dict(row)) for row in db.execute('SELECT * FROM positions ORDER BY symbol ASC')]
 
     def upsert_orders(self, orders: list[HsbcOrderInput]) -> dict[str, int]:
@@ -212,7 +218,15 @@ class Storage:
                     updated += 1
                 else:
                     unchanged += 1
+            db.execute("INSERT INTO hsbc_sync_times(kind, synced_at) VALUES ('orders', ?) ON CONFLICT(kind) DO UPDATE SET synced_at=excluded.synced_at", (now,))
         return {'inserted': inserted, 'updated': updated, 'unchanged': unchanged, 'total': len(orders)}
+
+    def hsbc_sync_times(self) -> dict[str, str | None]:
+        with self.connect() as db:
+            rows = db.execute('SELECT kind, synced_at FROM hsbc_sync_times').fetchall()
+        result: dict[str, str | None] = {'positions': None, 'orders': None}
+        result.update({row['kind']: row['synced_at'] for row in rows})
+        return result
 
     def orders(self, category: str | None = None, symbol: str | None = None, side: str | None = None,
                date_from: str | None = None, date_to: str | None = None) -> list[OrderItem]:

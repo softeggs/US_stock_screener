@@ -1,0 +1,136 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+import vm from 'node:vm'
+
+test('登录后完整数据自动同步，异常订单不写入且停止后不检查', async () => {
+  const handlers = {}
+  const event = name => ({ addListener: fn => { handlers[name] = fn } })
+  const updateListeners = new Set()
+  const local = { backgroundEnabled: false }
+  const session = {}
+  const storage = data => ({
+    get: async keys => Object.fromEntries(keys.filter(key => key in data).map(key => [key, data[key]])),
+    set: async values => Object.assign(data, values),
+    remove: async key => { delete data[key] },
+  })
+  const tabs = new Map()
+  let next = 1
+  let orderPrice = 10
+  let stopOrder = false
+  let expired = false
+  let marketSelections = 0
+  let refreshRequest = null
+  let syncCounter = 0
+  const unresolvedOrder = { reference: 'STOP1', symbol: 'AAPL', order_date: '2026-12-10', raw_status: '未能執行', side: '', order_type: 'STOP_LOSS_LIMIT', price: 100, ordered_quantity: 10, executed_quantity: 0, remaining_quantity: 0, currency: 'USD' }
+  const calls = []
+  const api = {
+    storage: { local: storage(local), session: storage(session), onChanged: event('change') },
+    runtime: { id: 'test-extension', onInstalled: event('install'), onStartup: event('startup'), onMessage: event('message') },
+    alarms: { clear: async () => {}, create: async () => {}, onAlarm: event('alarm') },
+    notifications: { create: () => {}, onClicked: event('notification') }, action: { openPopup: async () => {} },
+    tabs: {
+      onUpdated: { addListener: fn => updateListeners.add(fn), removeListener: fn => updateListeners.delete(fn) },
+      create: async ({ url }) => { const tab = { id: next++, url, status: 'complete' }; tabs.set(tab.id, tab); return tab },
+      get: async id => { if (!tabs.has(id)) throw new Error('missing'); return tabs.get(id) },
+      reload: async id => { if (expired) tabs.get(id).url = 'https://www.hsbc.com.hk/login'; queueMicrotask(() => { for (const fn of updateListeners) fn(id, { status: 'complete' }) }) },
+      update: async (id, { url }) => { tabs.get(id).url = url; queueMicrotask(() => { for (const fn of updateListeners) fn(id, { status: 'complete' }) }) },
+      goBack: async id => { tabs.get(id).url = 'https://investments4.personal-banking.hsbc.com.hk/stb/zh-hk/order-status' },
+      sendMessage: async (id, message) => {
+        if (message.type === 'SELECT_US_MARKET') { marketSelections++; return { ok: true } }
+        if (message.type === 'CHECK_HOLDINGS') return { ok: true, status: 'connected', page: 'holdings', complete: true, rawText: 'fixture' }
+        if (message.type === 'OPEN_ORDER_DETAIL') { tabs.get(id).url = 'https://investments4.personal-banking.hsbc.com.hk/stb/zh-hk/order-detail'; return { ok: true } }
+        if (message.type === 'CHECK_ORDER_DETAIL') return { ok: true, detail: { ...unresolvedOrder, side: 'SELL', stop_price: 100, price: 99 } }
+        if (stopOrder) return { ok: false, page: 'order-status', rows: [], unresolved: [{ order: unresolvedOrder, warning: '方向未识别', previewIndex: 0 }], warnings: ['方向未识别'], checkedAt: Date.now(), preview: [{}], visibleCount: 1 }
+        return { ok: true, page: 'order-status', rows: [{ reference: 'A', symbol: 'AAPL', order_date: '2026-12-10', raw_status: '全部執行', side: 'BUY', order_type: 'LIMIT', price: orderPrice, ordered_quantity: 1, executed_quantity: 1, remaining_quantity: 0 }], warnings: [], checkedAt: Date.now(), preview: [], visibleCount: 1 }
+      },
+      remove: async id => { tabs.delete(id) }, query: async () => [],
+    },
+  }
+  const context = vm.createContext({ chrome: api, URL, Date, setTimeout, clearTimeout, console,
+    fetch: async (url, options) => {
+      calls.push([url, options])
+      if (/\/sync$/.test(url)) syncCounter++
+      return { ok: true, json: async () => url.endsWith('/api/positions') ? [{ symbol: 'A', note: '保留备注' }]
+        : url.endsWith('/refresh-claim') ? refreshRequest
+        : url.endsWith('/sync-times') ? { positions: new Date(100000 + syncCounter * 1000).toISOString(), orders: new Date(100000 + syncCounter * 1000).toISOString() }
+        : ({ items: [{ symbol: 'A', shares: 1, available_shares: 1, avg_cost: 1 }], warnings: [] }) }
+    },
+  })
+  for (const file of ['logic.js', 'background.js', 'debug-log.js', 'keepalive.js']) vm.runInContext(await readFile(new URL(`../${file}`, import.meta.url), 'utf8'), context)
+  context.importScripts = () => {}
+  vm.runInContext(await readFile(new URL('../service-worker.js', import.meta.url), 'utf8'), context)
+  const send = (message, sender = { id: 'test-extension' }) => new Promise(resolve => handlers.message(message, sender, resolve))
+  assert.equal((await send({ type: 'START_KEEPALIVE', hours: 5 })).ok, false)
+  assert.equal((await send({ type: 'START_KEEPALIVE', hours: 4 })).ok, true)
+  assert.ok(local.keepaliveUntil - Date.now() > 4 * 3600000 - 5000)
+  assert.equal(local.keepaliveHours, 4)
+  assert.equal((await send({ type: 'STOP_KEEPALIVE' })).ok, true)
+  assert.equal(local.keepaliveUntil, 0)
+  const dashboardSender = { id: 'test-extension', tab: { id: 998 }, frameId: 0, url: 'https://www.hsbc.com.hk/zh-hk/online/accounts/' }
+  const logMessage = { type: 'DEBUG_LOG', event: 'keepalive_detected', data: { delayMs: 0 } }
+  const home = { ...dashboardSender, url: 'https://www.hsbc.com.hk/zh-hk/online/dashboard/' }
+  assert.equal((await send(logMessage, home)).ok, true)
+  assert.equal(local.debugLogs.at(-1).dashboard, true)
+  assert.equal((await send(logMessage, dashboardSender)).ok, true)
+  assert.equal((await send(logMessage, { ...home, url: 'https://hsbc.com.hk.example.com/' })).ok, false)
+  assert.equal((await send(logMessage, { ...home, frameId: 1 })).ok, false)
+  await send({ type: 'DASHBOARD_CONNECTED' }, dashboardSender)
+  const dashboardReport = calls.filter(([url]) => url.endsWith('/hsbc/status')).at(-1)
+  assert.equal(JSON.parse(dashboardReport[1].body).diagnostic, 'dashboard_authenticated')
+  assert.equal(tabs.size, 0, '未启用后台检查时只上报登录，不启动采集')
+  const started = await send({ type: 'START_BACKGROUND' })
+  assert.equal(started.ok, true)
+  assert.equal(local.backgroundEnabled, true)
+  assert.equal(marketSelections, 0, '未确认登录时不得创建采集页面')
+  const bankSender = { id: 'test-extension', tab: { id: 999 }, frameId: 0, url: 'https://investments4.personal-banking.hsbc.com.hk/stb/zh-hk/portfolio' }
+  await send({ type: 'STATUS', payload: { status: 'connected', page: 'holdings', diagnostic: '' } }, bankSender)
+  assert.equal(session.bankLoggedIn, true)
+  await send({ type: 'STATUS', payload: { status: 'connected', page: 'holdings', diagnostic: '' } }, bankSender)
+  assert.equal(marketSelections, 2, '重复登录状态不得重复触发检查')
+  assert.equal(tabs.size, 0, '每轮采集结束应关闭专用页面')
+  assert.equal(marketSelections, 2)
+  assert.ok(local.debugLogs.some(entry => entry.event === 'auto_holdings_start'))
+  assert.ok(local.debugLogs.some(entry => entry.event === 'auto_holdings_ok'))
+  assert.ok(local.debugLogs.some(entry => entry.event === 'auto_orders_start'))
+  assert.ok(local.debugLogs.some(entry => entry.event === 'auto_orders_ok'))
+  refreshRequest = { id: 'manual-check', kind: 'orders' }
+  await vm.runInContext('claimRefreshRequest()', context)
+  assert.equal(JSON.parse(calls.find(([url]) => url.endsWith('/refresh/manual-check/result'))[1].body).ok, true)
+  refreshRequest = null
+  assert.equal(local.orderPending, null)
+  assert.ok(local.lastResult.positions.length)
+  assert.ok(calls.some(([url, options]) => url.endsWith('/hsbc/status') && JSON.parse(options.body).status === 'connected'))
+  assert.equal(calls.filter(([url]) => /\/orders\/sync$/.test(url)).length, 2)
+  const holdingSync = calls.find(([url]) => /\/positions\/sync$/.test(url))
+  assert.equal(JSON.parse(holdingSync[1].body).positions[0].note, '保留备注')
+  const stale = await send({ type: 'SYNC_ORDERS', expected: '[]' })
+  assert.equal(stale.ok, false)
+  assert.equal(calls.filter(([url]) => /\/orders\/sync$/.test(url)).length, 2)
+  stopOrder = true
+  const inspected = await send({ type: 'START_BACKGROUND' })
+  assert.equal(inspected.ok, true)
+  const lastOrderSync = calls.filter(([url]) => /\/orders\/sync$/.test(url)).at(-1)
+  assert.equal(JSON.parse(lastOrderSync[1].body).orders[0].reference, 'STOP1')
+  assert.equal(JSON.parse(lastOrderSync[1].body).orders[0].price, 99)
+  assert.equal(calls.filter(([url]) => /\/orders\/sync$/.test(url)).length, 3)
+  const stopped = await send({ type: 'STOP_BACKGROUND' })
+  assert.equal(stopped.ok, true)
+  assert.equal(tabs.size, 0)
+  session.bankLoggedIn = false
+  await send({ type: 'STATUS', payload: { status: 'connected', page: 'holdings', diagnostic: '' } }, bankSender)
+  assert.equal(tabs.size, 0, '手动停止后登录不得重新启用采集')
+  expired = true
+  const failed = await send({ type: 'START_BACKGROUND' })
+  assert.equal(failed.ok, false)
+  assert.equal(local.backgroundEnabled, true)
+  assert.equal(session.bankLoggedIn, false)
+  assert.equal(local.lastResult, null)
+  assert.equal(local.orderResult, null)
+  assert.ok(calls.some(([url, options]) => url.endsWith('/hsbc/status') && JSON.parse(options.body).status === 'expired'))
+  assert.equal(tabs.size, 0)
+  api.tabs.create = async () => { const tab = { id: next++, url: 'https://www.hsbc.com.hk/zh-hk/auth/', status: 'complete' }; tabs.set(tab.id, tab); return tab }
+  const before = next
+  for (let i = 0; i < 4; i++) await vm.runInContext('runWhenLoggedIn()', context)
+  assert.equal(next, before, '未登录时定时检查不得反复创建银行页面')
+})

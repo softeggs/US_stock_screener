@@ -30,6 +30,7 @@ const chartDates = {
 interface Props {
   series: CandleSeries | null; interval: Interval; setInterval: (value: Interval) => void;
   scheme: Settings['color_scheme']; timeZone?: TimeZoneMode; triggerPrice?: number | null;
+  theme?: 'dark' | 'light';
   costPrice?: number | null;
   onIndicatorsChange?: (items: string[]) => void; error: string;
 }
@@ -93,6 +94,7 @@ interface Binding {
   tint?(colors: Colors): void
   setTrigger?(price?: number | null): void
   setCost?(price?: number | null): void
+  coordinate?(price: number): number | null
   colored?: boolean
 }
 
@@ -127,6 +129,7 @@ function createBindings(chart: IChartApi, kind: PaneKind, shown: ReadonlySet<Tog
       return {
         ...bind(api, bar => ({ time: stamp(bar.time), open: bar.open, high: bar.high, low: bar.low, close: bar.close }), () => chart.removeSeries(api)),
         tint: ({ up, down }) => api.applyOptions({ upColor: up, downColor: down, wickUpColor: up, wickDownColor: down }),
+        coordinate: price => api.priceToCoordinate(price),
         setTrigger: (price) => {
           if (triggerLine) { api.removePriceLine(triggerLine); triggerLine = null }
           if (price != null && Number.isFinite(price)) {
@@ -136,7 +139,6 @@ function createBindings(chart: IChartApi, kind: PaneKind, shown: ReadonlySet<Tog
               lineWidth: 1,
               lineStyle: LineStyle.Dashed,
               axisLabelVisible: true,
-              title: '临界交叉',
             })
           }
         },
@@ -149,7 +151,6 @@ function createBindings(chart: IChartApi, kind: PaneKind, shown: ReadonlySet<Tog
               lineWidth: 1,
               lineStyle: LineStyle.Dashed,
               axisLabelVisible: true,
-              title: '持仓成本',
             })
           }
         },
@@ -196,11 +197,10 @@ function useChartPane(ref: RefObject<HTMLDivElement>, visible: boolean, kind: Pa
     if (!visible || !node) return
     const chart = createChart(node, {
       width: Math.max(1, node.clientWidth), height: Math.max(1, node.clientHeight),
-      layout: { background: { type: ColorType.Solid, color: '#0d1522' }, textColor: '#a1afc1', fontSize: 11, attributionLogo: kind === 'price' },
-      grid: { vertLines: { color: '#172335' }, horzLines: { color: '#172335' } },
-      rightPriceScale: { borderColor: '#25344a', minimumWidth: 78 },
+      layout: { fontSize: 11, attributionLogo: kind === 'price' },
+      rightPriceScale: { minimumWidth: 78 },
       crosshair: { mode: CrosshairMode.Normal },
-      timeScale: { secondsVisible: false, borderColor: '#25344a', shiftVisibleRangeOnNewBar: false },
+      timeScale: { secondsVisible: false, shiftVisibleRangeOnNewBar: false },
     })
     const pane: Pane = { chart, bindings: new Map() }
     panes.set(kind, pane)
@@ -250,9 +250,10 @@ function initialRange(length: number): LogicalRange {
   return { from: Math.max(0, length - 100), to: length + 2 } as LogicalRange
 }
 
-export default memo(function StockChart({ series, interval, setInterval, scheme, timeZone = 'et', triggerPrice, costPrice, onIndicatorsChange, error }: Props) {
+export default memo(function StockChart({ series, interval, setInterval, scheme, theme, timeZone = 'et', triggerPrice, costPrice, onIndicatorsChange, error }: Props) {
   const [shown, setShown] = useState<ReadonlySet<Toggle>>(() => new Set(['MA5', 'MA20', '成交量', 'MACD']))
   const [hover] = useState(createHoverStore)
+  const [levelPositions, setLevelPositions] = useState<{ cost: number | null; trigger: number | null }>({ cost: null, trigger: null })
   const [panes] = useState(() => new Map<PaneKind, Pane>())
   const main = useRef<HTMLDivElement>(null), macdPane = useRef<HTMLDivElement>(null), rsiPane = useRef<HTMLDivElement>(null)
   const previous = useRef<{ candles: Candle[]; key: string; scheme: Props['scheme'] }>()
@@ -261,11 +262,32 @@ export default memo(function StockChart({ series, interval, setInterval, scheme,
   const key = series ? `${candleKey(series)}/${source}` : ''
   const lookup = useMemo(() => new Map(candles.map(bar => [bar.time, bar])), [candles])
   const values = useMemo(() => chartValues(candles, shown), [candles, shown])
-  const showMACD = shown.has('MACD'), showRSI = shown.has('RSI')
+  // 隐藏的副图宽度为零，提前同步其时间轴会把主图压缩到右侧。
+  const showMACD = candles.length > 0 && shown.has('MACD'), showRSI = candles.length > 0 && shown.has('RSI')
+  const lastClose = candles.at(-1)?.close ?? 0
+  const visibleTrigger = candles.length && triggerPrice != null && Number.isFinite(triggerPrice) && lastClose > 0 && Math.abs(triggerPrice - lastClose) / lastClose <= 0.12 ? triggerPrice : null
+  const visibleCost = candles.length && costPrice != null && Number.isFinite(costPrice) && costPrice > 0 ? costPrice : null
 
   useChartPane(main, true, 'price', panes, hover)
   useChartPane(macdPane, showMACD, 'macd', panes, hover)
   useChartPane(rsiPane, showRSI, 'rsi', panes, hover)
+
+  useLayoutEffect(() => {
+    if (!main.current) return
+    const light = theme === 'light'
+    // 图表渲染在画布中，读取页面的深色配色以便与旁边的价格标签对齐。
+    const colors = getComputedStyle(main.current)
+    const background = light ? '#ffffff' : colors.getPropertyValue('--terminal-chart').trim()
+    const textColor = light ? '#667382' : colors.getPropertyValue('--terminal-muted').trim()
+    const borderColor = light ? '#e3e7ea' : colors.getPropertyValue('--terminal-border').trim()
+    const grid = { color: light ? '#edf0f2' : colors.getPropertyValue('--terminal-chart-grid').trim(), style: theme ? LineStyle.Dashed : LineStyle.Solid }
+    panes.forEach(pane => pane.chart.applyOptions({
+      layout: { background: { type: ColorType.Solid, color: background }, textColor },
+      grid: { vertLines: grid, horzLines: grid },
+      rightPriceScale: { borderColor },
+      timeScale: { borderColor },
+    }))
+  }, [theme, panes, showMACD, showRSI])
 
   useLayoutEffect(() => {
     const before = previous.current
@@ -314,25 +336,52 @@ export default memo(function StockChart({ series, interval, setInterval, scheme,
       }
       panes.forEach(pane => setRange(pane, target))
     }
-    const lastClose = candles.at(-1)?.close ?? 0
-    const visibleTrigger =
-      candles.length &&
-      triggerPrice != null &&
-      lastClose > 0 &&
-      Math.abs(triggerPrice - lastClose) / lastClose <= 0.12
-        ? triggerPrice
-        : null
     panes.get('price')?.bindings.get('price')?.setTrigger?.(visibleTrigger)
-    panes.get('price')?.bindings.get('price')?.setCost?.(candles.length ? costPrice : null)
+    panes.get('price')?.bindings.get('price')?.setCost?.(visibleCost)
     previous.current = { key, candles, scheme }
   }, [candles, costPrice, hover, interval, key, panes, scheme, showMACD, showRSI, shown, source, timeZone, triggerPrice, values])
 
+  useLayoutEffect(() => {
+    const node = main.current
+    const pane = panes.get('price')
+    if (!node || !pane) return
+    let frame = 0
+    const update = () => {
+      frame = 0
+      const coordinate = pane.bindings.get('price')?.coordinate
+      const position = (price: number | null) => {
+        const y = price == null ? null : coordinate?.(price) ?? null
+        return y != null && y >= 10 && y <= node.clientHeight - 10 ? y : null
+      }
+      const cost = position(visibleCost), trigger = position(visibleTrigger)
+      setLevelPositions(previous => previous.cost === cost && previous.trigger === trigger ? previous : { cost, trigger })
+    }
+    const schedule = () => { if (!frame) frame = requestAnimationFrame(update) }
+    const observer = new ResizeObserver(schedule)
+    observer.observe(node)
+    pane.chart.timeScale().subscribeVisibleLogicalRangeChange(schedule)
+    node.addEventListener('pointermove', schedule)
+    node.addEventListener('pointerup', schedule)
+    node.addEventListener('wheel', schedule, { passive: true })
+    schedule()
+    return () => {
+      cancelAnimationFrame(frame)
+      observer.disconnect()
+      pane.chart.timeScale().unsubscribeVisibleLogicalRangeChange(schedule)
+      node.removeEventListener('pointermove', schedule)
+      node.removeEventListener('pointerup', schedule)
+      node.removeEventListener('wheel', schedule)
+    }
+  }, [candles, panes, visibleCost, visibleTrigger])
+
   return <section className="panel chart-panel overflow-hidden">
-    <div className="panel-title"><ChartCandlestick size={16} /> K 线图 <span className="ml-auto text-xs font-normal text-slate-400">{source ? sourceNames[source] : '等待数据'} · {timeZones[timeZone].label}</span></div>
-    <div className="chart-toolbar">
+    <div className="panel-title"><ChartCandlestick size={16} /> K 线图
       <div className="chart-segments" role="group" aria-label="K 线周期">
         {intervals.map(value => <button key={value} aria-pressed={interval === value} onClick={() => setInterval(value)}>{value}</button>)}
       </div>
+      <span className="ml-auto text-xs font-normal text-slate-400">{source ? sourceNames[source] : '等待数据'} · {timeZones[timeZone].label}</span>
+    </div>
+    <div className="chart-toolbar">
       {groups.map(({ label, items }) => <div key={label} className="chart-tool-group" role="group" aria-label={label}>
         <span className="chart-tool-label" aria-hidden="true">{label}</span>
         {items.map(toggle => {
@@ -359,10 +408,14 @@ export default memo(function StockChart({ series, interval, setInterval, scheme,
     <ChartReadout lookup={lookup} latest={candles.at(-1)} shown={shown} values={values} hover={hover} />
     {error && <div className="chart-error">K 线请求失败：{error}</div>}
     <div className="relative">
-      <div ref={main} className={`chart-main ${candles.length ? '' : 'invisible'}`} />
+      <div ref={main} className={`chart-main chart-with-labels ${candles.length ? '' : 'invisible'}`} />
+      <div className="chart-level-rail" aria-label="价格线说明">
+        {levelPositions.cost != null && <span className="chart-level-label cost" style={{ top: levelPositions.cost }}>持仓成本</span>}
+        {levelPositions.trigger != null && <span className="chart-level-label trigger" style={{ top: levelPositions.trigger }}>临界交叉</span>}
+      </div>
       {!candles.length && <div className="absolute inset-0 grid place-items-center text-sm text-slate-400">{error ? '暂无 K 线数据' : '载入 K 线…'}</div>}
     </div>
-    {showMACD && <div hidden={!candles.length}><div className="chart-pane-title">MACD(12,26,9)</div><div ref={macdPane} className="chart-subpane" /></div>}
-    {showRSI && <div hidden={!candles.length}><div className="chart-pane-title">RSI(14) · 70 超买 / 30 超卖</div><div ref={rsiPane} className="chart-subpane" /></div>}
+    {showMACD && <div><div className="chart-pane-title">MACD(12,26,9)</div><div ref={macdPane} className="chart-subpane chart-with-labels" /></div>}
+    {showRSI && <div><div className="chart-pane-title">RSI(14) · 70 超买 / 30 超卖</div><div ref={rsiPane} className="chart-subpane chart-with-labels" /></div>}
   </section>
 })

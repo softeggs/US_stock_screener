@@ -81,7 +81,7 @@
     return { ok: true, status: 'connected', page: 'holdings', complete: page.complete, rawText }
   }
 
-  function readOrderRows() {
+  async function readOrderRows() {
     const table = document.querySelector('#stb-order-status-table [role="table"], #stb-order-status-table table')
     if (!table) return { rows: [], warnings: ['未找到交易状况订单表'] }
     const headers = Array.from(table.querySelectorAll('[role="columnheader"]')).map(node => ({
@@ -107,15 +107,53 @@
       const status = val('COMMON_ORDER_STATUS')
       const sideText = val('ORDER_STATUS_TRANSACTION_TYPE')
       const typeText = val('ORDER_STATUS_ORDER_TYPE')
-      const side = /買入|买入/i.test(sideText) ? 'BUY' : /沽出|卖出/i.test(sideText) ? 'SELL' : ''
+      let side = /買入|买入/i.test(sideText) ? 'BUY' : /沽出|卖出/i.test(sideText) ? 'SELL' : ''
       const orderType = HsbcLogic.classifyOrderType(typeText) || HsbcLogic.classifyOrderType(sideText)
       const dateText = val('ORDER_STATUS_ORDER_DATE')
       const dateMatch = dateText.match(/(\d{4})年(\d{1,2})月(\d{1,2})日/)
       const priceText = val('COMMON_PRICE')
-      const price = amount(priceText)
+      let price = amount(priceText)
+      let priceFromTooltip = false
+      if (orderType === 'STOP_LOSS_LIMIT' && !side && price != null) {
+        const priceCell = refCells[indexes.COMMON_PRICE]
+        const tips = Array.from(priceCell?.querySelectorAll('[role="tooltip"]') || [])
+        const buttons = Array.from(priceCell?.querySelectorAll('button[data-tooltipref]') || [])
+        const pairs = buttons.flatMap(button => tips.filter(tip => tip.id && tip.id === button.getAttribute('data-tooltipref')).map(tip => ({ button, tip })))
+        if (pairs.length === 1) {
+          const { button, tip } = pairs[0]
+          const visible = () => tip.getAttribute('aria-hidden') !== 'true' && getComputedStyle(tip).display !== 'none' && getComputedStyle(tip).visibility !== 'hidden'
+          const openedByUs = !visible()
+          try {
+            if (openedByUs) {
+              // 汇丰提示框可能由鼠标进入触发，也可能由点击触发。
+              button.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+              await new Promise(resolve => setTimeout(resolve, 50))
+              if (!visible()) button.click()
+            }
+            for (let i = 0; i < 10 && !visible(); i++) await new Promise(resolve => setTimeout(resolve, 50))
+            if (visible()) {
+              const text = tip.innerText || ''
+              const stop = text.match(/止蝕價|止损价/)
+              const stopValue = stop && text.slice(stop.index + stop[0].length).match(/^\s*([\d,]+(?:\.\d+)?)\s*(?:美元|USD)/i)
+              const limit = text.match(/最低沽出價|最低卖出价/)
+              const limitValue = limit && text.slice(limit.index + limit[0].length).match(/^\s*([\d,]+(?:\.\d+)?)\s*(?:美元|USD)/i)
+              const parsedStop = stopValue ? amount(stopValue[1]) : null
+              const parsedLimit = limitValue ? amount(limitValue[1]) : null
+              // 提示框属于同一价格单元格，触发价仍须与列表一致才可采用限价。
+              if (parsedStop === price && parsedLimit != null && parsedLimit > 0) { side = 'SELL'; price = parsedLimit; priceFromTooltip = true }
+            }
+          } finally {
+            if (openedByUs && visible()) {
+              button.dispatchEvent(new MouseEvent('mouseout', { bubbles: true }))
+              if (visible()) button.click()
+            }
+          }
+        }
+      }
       const quantityCell = refCells[indexes.ORDER_STATUS_ORDER_QUANTITY]
       const quantity = amount(quantityCell?.innerText || '')
       const display = { symbol, dateText, status, sideText, typeText, priceText, quantity, executed: null, remaining: null, hasReference: Boolean(ref), issue: '' }
+      if (priceFromTooltip) { display.sideText = '沽出（价格提示确认）'; display.typeText = '止蝕限價盤'; display.priceText = `${price} USD（最低沽出价）` }
       preview.push(display)
       let executed = null, remaining = null
       const visibleTooltip = Array.from(quantityCell?.querySelectorAll('[role="tooltip"]') || []).find(node =>
@@ -167,7 +205,7 @@
 
   async function checkOrders() {
     if (!location.pathname.endsWith('/order-status')) return { ok: false, page: 'unknown', warnings: ['请打开汇丰交易状况页面'] }
-    const result = readOrderRows()
+    const result = await readOrderRows()
     const safe = HsbcLogic.isSafeOrderSnapshot({ page: 'order-status', rows: result.rows, warnings: result.warnings })
     if (!safe && !result.warnings.length) result.warnings.push('订单字段校验失败，请确认状态、方向、日期、价格和数量均可识别')
     return { ok: safe, page: 'order-status', rows: result.rows, unresolved: result.unresolved, preview: result.preview, warnings: result.warnings, checkedAt: Date.now(),
@@ -175,6 +213,84 @@
   }
 
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+    if (message?.type === 'SELECT_US_MARKET') {
+      ;(async () => {
+        if (!/\/(portfolio|order-status)$/.test(location.pathname)) throw new Error('当前页面不支持市场选择')
+        for (let i = 0; i < 40; i++) {
+          const market = document.querySelector('#tab_COMMON_MARKET_US')
+          if (market?.getAttribute('aria-selected') === 'true') return { ok: true }
+          if (market && !market.dataset.hsbcSelectRequested) {
+            // 专用页默认可能是港股；只切换市场标签，不操作任何订单。
+            market.dataset.hsbcSelectRequested = '1'
+            market.click()
+          }
+          await new Promise(resolve => setTimeout(resolve, 250))
+        }
+        throw new Error('无法确认美国市场已选中')
+      })().then(sendResponse).catch(error => sendResponse({ ok: false, error: String(error?.message || error) }))
+      return true
+    }
+    if (message?.type === 'OPEN_ORDER_DETAIL') {
+      ;(async () => {
+        if (!location.pathname.endsWith('/order-status') || !message.reference) throw new Error('当前不是有效的订单列表')
+        const table = document.querySelector('#stb-order-status-table [role="table"], #stb-order-status-table table')
+        if (!table) throw new Error('未找到订单列表')
+        const headers = Array.from(table.querySelectorAll('[role="columnheader"]')).map(node => ({
+          key: node.querySelector('[data-locale-key]')?.getAttribute('data-locale-key') || node.getAttribute('data-locale-key'), text: node.innerText?.trim() || '',
+        }))
+        const matches = Array.from(table.querySelectorAll('[role="row"]')).filter(row => {
+          const cells = Array.from(row.querySelectorAll('[role="cell"]'))
+          const indexes = HsbcLogic.orderColumnIndexes(headers, cells.length, cells.map(cell => cell.innerText || ''))
+          return row.querySelector('[role="rowheader"]') && cells[indexes.ORDER_STATUS_ORDER_REFERENCE_NO]?.innerText?.trim() === message.reference
+        })
+        if (matches.length !== 1) throw new Error('无法唯一定位订单')
+        const header = matches[0].querySelector('[role="rowheader"]')
+        const controlId = header.getAttribute('aria-controls')
+        if (!controlId) throw new Error('订单行不支持展开')
+        if (header.getAttribute('aria-expanded') !== 'true') header.click()
+        let links = []
+        for (let i = 0; i < 20; i++) {
+          const expanded = document.getElementById(controlId)
+          links = Array.from(expanded?.querySelectorAll('a[role="button"][href="/stb/zh-hk/order-detail"]') || []).filter(link =>
+            link.getClientRects().length && link.querySelector?.('[data-locale-key="COMMON_ORDER_DETAILS"]'))
+          if (links.length) break
+          await new Promise(resolve => setTimeout(resolve, 100))
+        }
+        if (links.length !== 1) throw new Error('未能唯一定位该订单的交易详情入口')
+        // 银行通过点击当前行建立详情上下文，不能仅凭固定 URL 直接跳转。
+        sendResponse({ ok: true })
+        setTimeout(() => links[0].click(), 0)
+      })().catch(error => sendResponse({ ok: false, error: String(error?.message || error) }))
+      return true
+    }
+    if (message?.type === 'GET_ORDER_DETAIL_LINK') {
+      try {
+        if (!location.pathname.endsWith('/order-status') || !message.reference) throw new Error('当前不是有效的订单列表')
+        const table = document.querySelector('#stb-order-status-table [role="table"], #stb-order-status-table table')
+        if (!table) throw new Error('未找到订单列表')
+        const headers = Array.from(table.querySelectorAll('[role="columnheader"]')).map(node => ({
+          key: node.querySelector('[data-locale-key]')?.getAttribute('data-locale-key') || node.getAttribute('data-locale-key'),
+          text: node.innerText?.trim() || '',
+        }))
+        const matches = []
+        for (const row of table.querySelectorAll('[role="row"]')) {
+          if (!row.querySelector('[role="rowheader"]')) continue
+          const cells = Array.from(row.querySelectorAll('[role="cell"]'))
+          const indexes = HsbcLogic.orderColumnIndexes(headers, cells.length, cells.map(cell => cell.innerText || ''))
+          const cell = cells[indexes.ORDER_STATUS_ORDER_REFERENCE_NO]
+          if (cell?.innerText?.trim() !== message.reference) continue
+          for (const link of cell.querySelectorAll('a[href]')) {
+            if (!link.getClientRects().length) continue
+            const url = new URL(link.href, location.href)
+            if (url.origin === new URL(location.href).origin && url.pathname === '/stb/zh-hk/order-detail') matches.push(url.href)
+          }
+        }
+        // 只跟随属于目标编号的唯一详情链接，避免触碰修改或取消交易入口。
+        if (matches.length !== 1) throw new Error('未能唯一定位订单详情链接')
+        sendResponse({ ok: true, url: matches[0] })
+      } catch (error) { sendResponse({ ok: false, error: String(error?.message || error) }) }
+      return false
+    }
     if (message?.type === 'CHECK_ORDER_DETAIL') {
       try {
         if (!location.pathname.endsWith('/order-detail')) throw new Error('请打开订单详情页')
@@ -218,9 +334,26 @@
     return true
   })
 
-  // 订单页状态不覆盖既有持仓连接状态；连接状态只由 portfolio/login 页面上报。
-  if (/\/portfolio(?:\/|$)|\/login(?:\/|$)/i.test(location.pathname)) {
-    const initial = inspectDom().page
-    send('STATUS', { status: initial.status, page: initial.page, diagnostic: initial.diagnostic }).catch(() => undefined)
+  // 汇丰页面异步加载，等到实际出现登录证据后再通知后台，避免把加载中误判为未登录。
+  if (typeof MutationObserver !== 'undefined' && /^\/stb\/zh-hk\//i.test(location.pathname)) {
+    let lastStatus = ''
+    let timer = null
+    const inspectLogin = () => {
+      timer = null
+      let page = inspectDom().page
+      const logoff = document.querySelector('[data-locale-key="COMMON_LOGOFF"]')
+      const bodyText = document.body?.innerText || ''
+      // 登录后的香港市场可能没有持仓表格；可见的登出入口仍能证明已进入银行工作区。
+      if (page.status === 'unknown' && page.diagnostic !== 'session_warning_not_proven_expired' && logoff?.getClientRects().length && !/登入時段即將完結|登入時段即將結束|請重新登入|會話已過期|session expired|session timed out/i.test(bodyText)) {
+        page = { status: 'connected', page: 'other', diagnostic: '' }
+      }
+      if (!['connected', 'expired'].includes(page.status) || page.status === lastStatus) return
+      lastStatus = page.status
+      send('STATUS', { status: page.status, page: page.page, diagnostic: page.diagnostic }).catch(() => { lastStatus = '' })
+    }
+    new MutationObserver(() => {
+      if (!timer) timer = setTimeout(inspectLogin, 300)
+    }).observe(document.documentElement, { childList: true, subtree: true })
+    inspectLogin()
   }
 })()

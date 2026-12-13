@@ -90,14 +90,22 @@ async function syncPendingSnapshot({ pending, lastResult, fetchImpl, storage }) 
   return result
 }
 
-async function syncCurrentSnapshot({ lastResult, fetchImpl, storage }) {
+async function syncCurrentSnapshot({ lastResult, fetchImpl, storage, preserveNotes = false }) {
   if (!lastResult || lastResult.status !== 'connected' || !Number.isFinite(lastResult.checkedAt) || Date.now() - lastResult.checkedAt > 180_000 || !isSafeSnapshot({
     page: lastResult.page, complete: lastResult.complete, items: lastResult.positions, warnings: lastResult.warnings,
   })) throw new Error('当前没有完整且有效的持仓快照，请先点击“立即检查”')
+  let notes = new Map()
+  if (preserveNotes) {
+    const existing = await fetchImpl('http://127.0.0.1:8000/api/positions')
+    if (!existing.ok) throw new Error('无法读取本机持仓备注，已暂停同步')
+    const positions = await existing.json()
+    if (!Array.isArray(positions)) throw new Error('本机持仓数据异常，已暂停同步')
+    notes = new Map(positions.map(item => [item.symbol, item.note || '']))
+  }
   const response = await fetchImpl('http://127.0.0.1:8000/api/positions/sync', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      positions: lastResult.positions.map(item => ({ ...item, source: 'hsbc_sync', note: '' })),
+      positions: lastResult.positions.map(item => ({ ...item, source: 'hsbc_sync', note: notes.get(item.symbol) || '' })),
       replace_all: false,
       auto_watch: true,
     }),
@@ -167,6 +175,8 @@ function isSafeOrderSnapshot({ page, rows, warnings = [] }) {
       if (!['BUY', 'SELL'].includes(row.side) || !['LIMIT', 'MARKET', 'STOP_LOSS_LIMIT'].includes(row.order_type)) return false
       if (!/^\d{4}-\d{2}-\d{2}$/.test(row.order_date) || !(row.ordered_quantity > 0)) return false
       if (![row.executed_quantity, row.remaining_quantity].every(Number.isFinite)) return false
+      if (row.executed_quantity < 0 || row.remaining_quantity < 0) return false
+      if (row.order_type !== 'MARKET' && row.price == null) return false
       if (row.price != null && (!Number.isFinite(row.price) || row.price <= 0)) return false
       if (row.executed_quantity + row.remaining_quantity > row.ordered_quantity + 1e-6) return false
     }

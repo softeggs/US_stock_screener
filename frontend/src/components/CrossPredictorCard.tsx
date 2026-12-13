@@ -34,7 +34,7 @@ export const CrossPredictorCard = memo(function CrossPredictorCard({ prediction,
 
   if (embedded) {
     return (
-      <div className="border-t border-white/[0.06] bg-white/[0.02] px-4 py-3">
+      <div className="prediction-strip">
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <span className="inline-flex items-center gap-1.5 font-semibold text-zinc-200">
             <Sparkles size={13} className="text-[#0a84ff]" /> 金叉 / 死叉预测
@@ -58,14 +58,15 @@ export const CrossPredictorCard = memo(function CrossPredictorCard({ prediction,
 
           <button
             type="button"
+            aria-expanded={expanded}
             onClick={() => setExpanded(v => !v)}
             className="ml-auto inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-200"
           >
-            {expanded ? <>收起详情 <ChevronUp size={12} /></> : <>详情 ({prediction.reasons.length}) <ChevronDown size={12} /></>}
+            {expanded ? <>收起详情 <ChevronUp size={12} /></> : <>预测详情 <ChevronDown size={12} /></>}
           </button>
         </div>
 
-        <dl className="mt-2.5 grid grid-cols-2 gap-2.5 text-xs sm:grid-cols-4">
+        {expanded && <dl className="mt-2.5 grid grid-cols-2 gap-2.5 text-xs sm:grid-cols-4">
           <div>
             <dt className="text-[11px] text-zinc-400">临界交叉价</dt>
             <dd className="font-mono text-xs font-semibold text-white">
@@ -88,7 +89,7 @@ export const CrossPredictorCard = memo(function CrossPredictorCard({ prediction,
               {prediction.vol_ratio != null ? `${prediction.vol_ratio.toFixed(2)}x` : '—'}
             </dd>
           </div>
-        </dl>
+        </dl>}
 
         {expanded && prediction.reasons.length > 0 && (
           <ul className="mt-2.5 space-y-1 border-t border-white/[0.05] pt-2 text-[11.5px] leading-relaxed text-zinc-300">

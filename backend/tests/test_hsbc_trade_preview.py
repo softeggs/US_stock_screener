@@ -1,0 +1,57 @@
+from fastapi.testclient import TestClient
+
+from app.main import create_app
+from app.hsbc_trade_preview import TradePreviewDraft, TradePreviewQueue
+
+
+def test_preview_request_is_restricted_and_claimed_once(tmp_path) -> None:
+    draft = {'symbol': 'AAPL', 'side': 'BUY', 'price': '100.125', 'quantity': 1}
+    gui = {'Origin': 'http://127.0.0.1:5173'}
+    extension = {'Origin': 'chrome-extension://bdolcdlhpcpdleianjbchhoncgfoidgc'}
+    with TestClient(create_app(tmp_path)) as client:
+        client.put('/api/positions/AAPL', json={'symbol': 'AAPL', 'shares': 1, 'avg_cost': 100})
+        assert client.post('/api/hsbc/trade-preview', json=draft).status_code == 403
+        created = client.post('/api/hsbc/trade-preview', json=draft, headers=gui)
+        assert created.status_code == 200
+        assert client.post('/api/hsbc/trade-preview', json=draft, headers=gui).status_code == 409
+        assert client.post('/api/hsbc/trade-preview-claim', headers=gui).status_code == 403
+        assert client.post('/api/hsbc/trade-preview-claim', headers=extension).json()['id'] == created.json()['id']
+        assert client.post('/api/hsbc/trade-preview-claim', headers=extension).json() is None
+        result_url = f"/api/hsbc/trade-preview/{created.json()['id']}/result"
+        assert client.post(result_url, json={'status': 'ready'}, headers=extension).status_code == 200
+        assert client.post(result_url, json={'status': 'ready'}, headers=extension).status_code == 409
+        assert client.get(f"/api/hsbc/trade-preview/{created.json()['id']}").json()['status'] == 'ready'
+        assert client.post(result_url, json={'status': 'submitted'}, headers=gui).status_code == 403
+        assert client.post(result_url, json={'status': 'submitted'}, headers=extension).status_code == 200
+        assert client.get(f"/api/hsbc/trade-preview/{created.json()['id']}").json()['status'] == 'submitted'
+        assert client.post(result_url, json={'status': 'submitted'}, headers=extension).status_code == 409
+
+
+def test_preview_rejects_invalid_drafts_and_expired_requests(tmp_path, monkeypatch) -> None:
+    gui = {'Origin': 'http://127.0.0.1:5173'}
+    with TestClient(create_app(tmp_path)) as client:
+        client.put('/api/positions/AAPL', json={'symbol': 'AAPL', 'shares': 1, 'available_shares': 1, 'avg_cost': 100})
+        base = {'symbol': 'AAPL', 'side': 'SELL', 'price': '10.000', 'quantity': 1}
+        assert client.post('/api/hsbc/trade-preview', json={**base, 'quantity': 2}, headers=gui).status_code == 400
+        assert client.post('/api/hsbc/trade-preview', json={**base, 'price': '-1'}, headers=gui).status_code == 422
+        assert client.post('/api/hsbc/trade-preview', json={**base, 'symbol': 'MSFT'}, headers=gui).status_code == 400
+    now = [100.0]
+    monkeypatch.setattr('app.hsbc_trade_preview.monotonic', lambda: now[0])
+    queue = TradePreviewQueue()
+    item = queue.create(TradePreviewDraft(**base))
+    now[0] += 121
+    assert queue.claim() is None
+    assert queue.status(item['id'])['status'] == 'expired'
+    assert not queue.finish(item['id'], 'ready', '')
+
+
+def test_ready_request_survives_a_later_preview() -> None:
+    queue = TradePreviewQueue()
+    draft = TradePreviewDraft(symbol='AAPL', side='BUY', price='10', quantity=1)
+    first = queue.create(draft)
+    assert queue.claim()['id'] == first['id']
+    assert queue.finish(first['id'], 'ready', '')
+    second = queue.create(draft)
+    assert second['id'] != first['id']
+    assert queue.finish(first['id'], 'submitted', '')
+    assert queue.status(first['id'])['status'] == 'submitted'

@@ -22,6 +22,8 @@ test('validates complete order snapshots and blocks unknown or duplicate rows', 
   assert.equal(isSafeOrderSnapshot({ page: 'order-status', rows: [{ ...row, raw_status: '新狀態' }], warnings: [] }), false)
   assert.equal(isSafeOrderSnapshot({ page: 'order-status', rows: [row, row], warnings: [] }), false)
   assert.equal(isSafeOrderSnapshot({ page: 'order-status', rows: [row], warnings: ['incomplete'] }), false)
+  assert.equal(isSafeOrderSnapshot({ page: 'order-status', rows: [{ ...row, executed_quantity: -1 }], warnings: [] }), false)
+  assert.equal(isSafeOrderSnapshot({ page: 'order-status', rows: [{ ...row, price: null }], warnings: [] }), false)
 })
 
 test('sends orders only after current preview confirmation and rejects stale snapshot', async () => {
@@ -143,4 +145,120 @@ test('retains an unresolved stop order for detail matching', async () => {
   assert.equal(result.unresolved[0].order.order_type, 'STOP_LOSS_LIMIT')
   assert.equal(result.unresolved[0].order.reference, 'S-TEST1')
   assert.match(result.warnings[0], /方向未识别/)
+})
+
+test('从同一订单行的可见价格提示框读取止蚀限价卖单', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const vm = await import('node:vm')
+  const labels = ['股票編號', '交易日期', '交易狀況', '交易類別', '指示類別', '價格', '交易數量', '交易編號']
+  const values = ['2026年12月10日', '未能執行', '止蝕限價盤', '-', '98.000 美元', '2', 'S-TEST1']
+  let shown = false
+  const tooltip = { innerText: '指示類別\n價格\n止蝕價\n98.000 美元\n最低沽出價\n97.900 美元', getAttribute: () => shown ? 'false' : 'true' }
+  const button = { getAttribute: () => 'price-tip', click: () => { shown = !shown }, dispatchEvent: () => {} }
+  const cells = values.map((innerText, i) => ({ innerText, querySelectorAll: selector => i === 4 && selector === '[role="tooltip"]' ? [tooltip] : i === 4 && selector === 'button[data-tooltipref]' ? [button] : [] }))
+  tooltip.id = 'price-tip'
+  const header = { innerText: 'AAPL', querySelector: () => ({ innerText: 'AAPL' }) }
+  const domRow = { querySelector: () => header, querySelectorAll: () => cells }
+  const table = { querySelectorAll: selector => selector.includes('columnheader') ? labels.map(innerText => ({ innerText, querySelector: () => null, getAttribute: () => null })) : [domRow] }
+  let listener
+  const context = { HsbcLogic: globalThis.HsbcLogic, setTimeout, MouseEvent: class { constructor(type) { this.type = type } }, getComputedStyle: () => ({ display: 'block', visibility: 'visible' }),
+    document: { querySelector: selector => selector.startsWith('#stb-order') ? table : null }, location: { pathname: '/stb/zh-hk/order-status' },
+    chrome: { runtime: { onMessage: { addListener: fn => { listener = fn } } } } }
+  vm.runInNewContext(await readFile(new URL('../content.js', import.meta.url), 'utf8'), context)
+  const result = await new Promise(resolve => listener({ type: 'CHECK_ORDERS' }, {}, resolve))
+  assert.equal(result.ok, true)
+  assert.equal(result.rows[0].side, 'SELL')
+  assert.equal(result.rows[0].price, 97.9)
+  assert.equal(shown, false)
+  tooltip.innerText = '止蝕價\n99.000 美元\n最低沽出價\n97.900 美元'
+  const mismatch = await new Promise(resolve => listener({ type: 'CHECK_ORDERS' }, {}, resolve))
+  assert.equal(mismatch.ok, false)
+  assert.equal(mismatch.rows.length, 0)
+  assert.equal(mismatch.unresolved.length, 1)
+  assert.equal(shown, false)
+  tooltip.innerText = '止蝕價\n98.000 美元'
+  const missing = await new Promise(resolve => listener({ type: 'CHECK_ORDERS' }, {}, resolve))
+  assert.equal(missing.ok, false)
+  assert.equal(missing.rows.length, 0)
+  assert.equal(shown, false)
+})
+
+test('当价格提示只响应鼠标悬停时仍能读取并恢复隐藏', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const vm = await import('node:vm')
+  const labels = ['股票編號', '交易日期', '交易狀況', '交易類別', '指示類別', '價格', '交易數量', '交易編號']
+  const values = ['2026年12月10日', '未能執行', '止蝕限價盤', '-', '98.000 美元', '2', 'S-TEST1']
+  let shown = false
+  const tooltip = { id: 'price-tip', innerText: '止蝕價\n98.000 美元\n最低沽出價\n97.900 美元', getAttribute: () => shown ? 'false' : 'true' }
+  const button = { getAttribute: () => 'price-tip', click: () => {}, dispatchEvent: event => { if (event.type === 'mouseover') shown = true; if (event.type === 'mouseout') shown = false } }
+  const cells = values.map((innerText, i) => ({ innerText, querySelectorAll: selector => i === 4 && selector === '[role="tooltip"]' ? [tooltip] : i === 4 && selector === 'button[data-tooltipref]' ? [button] : [] }))
+  const header = { innerText: 'AAPL', querySelector: () => ({ innerText: 'AAPL' }) }
+  const domRow = { querySelector: () => header, querySelectorAll: () => cells }
+  const table = { querySelectorAll: selector => selector.includes('columnheader') ? labels.map(innerText => ({ innerText, querySelector: () => null, getAttribute: () => null })) : [domRow] }
+  let listener
+  const context = { HsbcLogic: globalThis.HsbcLogic, setTimeout, MouseEvent: class { constructor(type) { this.type = type } }, getComputedStyle: () => ({ display: 'block', visibility: 'visible' }),
+    document: { querySelector: selector => selector.startsWith('#stb-order') ? table : null }, location: { pathname: '/stb/zh-hk/order-status' }, chrome: { runtime: { onMessage: { addListener: fn => { listener = fn } } } } }
+  vm.runInNewContext(await readFile(new URL('../content.js', import.meta.url), 'utf8'), context)
+  const result = await new Promise(resolve => listener({ type: 'CHECK_ORDERS' }, {}, resolve))
+  assert.equal(result.ok, true)
+  assert.equal(result.rows[0].price, 97.9)
+  assert.equal(shown, false)
+})
+
+test('仅接受目标交易编号所在单元格的唯一银行详情链接', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const vm = await import('node:vm')
+  const labels = ['股票編號', '交易日期', '交易狀況', '交易類別', '指示類別', '價格', '交易數量', '交易編號']
+  const values = ['2026年12月10日', '未能執行', '止蝕限價盤', '-', '100', '10', 'S-TEST1']
+  const anchor = { href: 'https://investments4.personal-banking.hsbc.com.hk/stb/zh-hk/order-detail?id=1', getClientRects: () => [1] }
+  const cells = values.map((innerText, i) => ({ innerText, querySelectorAll: () => i === 6 ? [anchor] : [] }))
+  const row = { querySelector: () => ({}), querySelectorAll: () => cells }
+  const table = { querySelectorAll: selector => selector.includes('columnheader') ? labels.map(innerText => ({ innerText, querySelector: () => null, getAttribute: () => null })) : [row] }
+  let listener
+  const context = { HsbcLogic: globalThis.HsbcLogic, URL, document: { querySelector: () => table },
+    location: { pathname: '/stb/zh-hk/order-status', href: 'https://investments4.personal-banking.hsbc.com.hk/stb/zh-hk/order-status' },
+    chrome: { runtime: { onMessage: { addListener: fn => { listener = fn } } } } }
+  vm.runInNewContext(await readFile(new URL('../content.js', import.meta.url), 'utf8'), context)
+  const response = await new Promise(resolve => listener({ type: 'GET_ORDER_DETAIL_LINK', reference: 'S-TEST1' }, {}, resolve))
+  assert.equal(response.ok, true)
+  assert.equal(response.url, anchor.href)
+  anchor.href = 'https://example.com/stb/zh-hk/order-detail?id=1'
+  const unsafe = await new Promise(resolve => listener({ type: 'GET_ORDER_DETAIL_LINK', reference: 'S-TEST1' }, {}, resolve))
+  assert.equal(unsafe.ok, false)
+})
+
+test('根据订单编号展开对应行并只点击交易详情入口', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const vm = await import('node:vm')
+  const labels = ['股票編號', '交易日期', '交易狀況', '交易類別', '指示類別', '價格', '交易數量', '交易編號']
+  const values = ['2026年12月10日', '未能執行', '止蝕限價盤', '-', '100', '10', 'S-TEST1']
+  const cells = values.map(innerText => ({ innerText }))
+  let expanded = false, clicked = 0
+  const header = { getAttribute: name => name === 'aria-controls' ? 'expand-row-5' : expanded ? 'true' : 'false', click: () => { expanded = true } }
+  const link = { getAttribute: name => name === 'href' ? '/stb/zh-hk/order-detail' : null, getClientRects: () => [1], querySelector: () => ({}), click: () => { clicked++ } }
+  const detail = { querySelectorAll: () => expanded ? [link] : [] }
+  const row = { querySelector: () => header, querySelectorAll: () => cells }
+  const table = { querySelectorAll: selector => selector.includes('columnheader') ? labels.map(innerText => ({ innerText, querySelector: () => null, getAttribute: () => null })) : [row] }
+  let listener
+  const context = { HsbcLogic: globalThis.HsbcLogic, URL, setTimeout, document: { querySelector: () => table, getElementById: () => detail },
+    location: { pathname: '/stb/zh-hk/order-status', href: 'https://investments4.personal-banking.hsbc.com.hk/stb/zh-hk/order-status' },
+    chrome: { runtime: { onMessage: { addListener: fn => { listener = fn } } } } }
+  vm.runInNewContext(await readFile(new URL('../content.js', import.meta.url), 'utf8'), context)
+  const response = await new Promise(resolve => { listener({ type: 'OPEN_ORDER_DETAIL', reference: 'S-TEST1' }, {}, resolve); setTimeout(() => resolve(null), 200) })
+  assert.equal(response?.ok, true)
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(clicked, 1)
+})
+
+test('专用页面检查前选择美国市场并确认选中', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const vm = await import('node:vm')
+  let selected = false, clicks = 0, listener
+  const market = { dataset: {}, getAttribute: () => selected ? 'true' : 'false', click: () => { selected = true; clicks++ } }
+  const context = { HsbcLogic: globalThis.HsbcLogic, setTimeout, document: { querySelector: selector => selector === '#tab_COMMON_MARKET_US' ? market : null },
+    location: { pathname: '/stb/zh-hk/order-status' }, chrome: { runtime: { onMessage: { addListener: fn => { listener = fn } } } } }
+  vm.runInNewContext(await readFile(new URL('../content.js', import.meta.url), 'utf8'), context)
+  const response = await new Promise(resolve => { listener({ type: 'SELECT_US_MARKET' }, {}, resolve); setTimeout(() => resolve(null), 300) })
+  assert.equal(response?.ok, true)
+  assert.equal(clicks, 1)
 })

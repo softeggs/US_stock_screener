@@ -14,6 +14,8 @@ from .cross_predictor import predict_cross
 from .hsbc_parser import parse_hsbc_positions
 from .hsbc_orders import OrderSyncRequest, parse_hsbc_orders
 from .hsbc_status import HsbcStatusReport, HsbcStatusStore
+from .hsbc_trade_preview import TradePreviewDraft, TradePreviewQueue
+from .hsbc_refresh import HsbcRefreshQueue
 from .market_data import MarketData, test_proxy
 from .mcp_server import ScreenerService, create_mcp_server
 from .schemas import (
@@ -37,7 +39,10 @@ def create_app(
     storage = Storage(data_dir / 'screener.db')
     market = MarketData(clock) if clock else MarketData()
     hsbc_status = HsbcStatusStore(clock)
+    trade_previews = TradePreviewQueue()
+    refresh_requests = HsbcRefreshQueue()
     subscribers: set[asyncio.Queue[str]] = set()
+    hsbc_subscribers: set[asyncio.Queue[str]] = set()
     active = asyncio.Event()
     active_view = ActiveViewState()
     screener_service = ScreenerService(settings, storage, market, lambda: active_view, hsbc_status)
@@ -98,12 +103,87 @@ def create_app(
     def get_hsbc_status() -> dict[str, Any]:
         return hsbc_status.get_status().model_dump(mode='json')
 
+    @app.post('/api/hsbc/refresh/{kind}')
+    def create_hsbc_refresh(kind: str, origin: str | None = Header(default=None)) -> dict[str, Any]:
+        if origin not in ORIGINS:
+            raise HTTPException(403, '不允许的请求来源')
+        if kind not in ('positions', 'orders'):
+            raise HTTPException(422, '无效检查类型')
+        return refresh_requests.create(kind)
+
+    @app.post('/api/hsbc/refresh-claim')
+    def claim_hsbc_refresh(origin: str | None = Header(default=None)) -> dict[str, Any] | None:
+        if allowed_extension_origin is None or origin != allowed_extension_origin:
+            raise HTTPException(403, '不允许的扩展来源')
+        return refresh_requests.claim()
+
+    @app.get('/api/hsbc/refresh/{request_id}')
+    def hsbc_refresh_status(request_id: str) -> dict[str, Any]:
+        result = refresh_requests.get(request_id)
+        if result is None:
+            raise HTTPException(404, '检查请求不存在')
+        return result
+
+    @app.post('/api/hsbc/refresh/{request_id}/result')
+    def finish_hsbc_refresh(request_id: str, payload: dict[str, Any], origin: str | None = Header(default=None)) -> dict[str, bool]:
+        if allowed_extension_origin is None or origin != allowed_extension_origin:
+            raise HTTPException(403, '不允许的扩展来源')
+        if not isinstance(payload.get('ok'), bool) or not isinstance(payload.get('message', ''), str):
+            raise HTTPException(422, '无效检查结果')
+        if not refresh_requests.finish(request_id, payload['ok'], payload.get('message', '')):
+            raise HTTPException(409, '请求已过期或完成')
+        return {'ok': True}
+
+    @app.post('/api/hsbc/trade-preview')
+    def create_trade_preview(draft: TradePreviewDraft, origin: str | None = Header(default=None)) -> dict[str, Any]:
+        if origin not in ORIGINS:
+            raise HTTPException(status_code=403, detail='不允许的请求来源')
+        position = storage.position(draft.symbol)
+        if not position:
+            raise HTTPException(status_code=400, detail='只能为已持仓股票创建预览')
+        if draft.side == 'SELL' and draft.quantity > position.available_shares:
+            raise HTTPException(status_code=400, detail='卖出数量超过本地可交易数量，请先同步持仓')
+        try:
+            return trade_previews.create(draft)
+        except ValueError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+
+    @app.get('/api/hsbc/trade-preview/{request_id}')
+    def trade_preview_status(request_id: str) -> dict[str, Any]:
+        result = trade_previews.status(request_id)
+        if result is None:
+            raise HTTPException(status_code=404, detail='预览请求不存在')
+        return result
+
+    @app.post('/api/hsbc/trade-preview-claim')
+    def claim_trade_preview(origin: str | None = Header(default=None)) -> dict[str, Any] | None:
+        if allowed_extension_origin is None or origin != allowed_extension_origin:
+            raise HTTPException(status_code=403, detail='不允许的扩展来源')
+        return trade_previews.claim()
+
+    @app.post('/api/hsbc/trade-preview/{request_id}/result')
+    def finish_trade_preview(request_id: str, payload: dict[str, str], origin: str | None = Header(default=None)) -> dict[str, bool]:
+        if allowed_extension_origin is None or origin != allowed_extension_origin:
+            raise HTTPException(status_code=403, detail='不允许的扩展来源')
+        status = payload.get('status')
+        if status not in ('ready', 'failed', 'submitted'):
+            raise HTTPException(status_code=400, detail='无效状态')
+        if not trade_previews.finish(request_id, status, payload.get('message', '')):
+            raise HTTPException(status_code=409, detail='请求已过期或完成')
+        return {'ok': True}
+
     @app.post('/api/hsbc/status')
-    def report_hsbc_status(payload: HsbcStatusReport, origin: str | None = Header(default=None)) -> dict[str, Any]:
+    async def report_hsbc_status(payload: HsbcStatusReport, origin: str | None = Header(default=None)) -> dict[str, Any]:
         # Origin 校验是网页扩展的跨源安全边界；本机其他客户端不应伪造扩展状态。
         if allowed_extension_origin is None or origin != allowed_extension_origin:
             raise HTTPException(status_code=403, detail='不允许的状态上报来源')
-        return hsbc_status.report(payload).model_dump(mode='json')
+        result = hsbc_status.report(payload)
+        message = result.model_dump_json()
+        for queue in hsbc_subscribers.copy():
+            if queue.full():
+                queue.get_nowait()
+            queue.put_nowait(message)
+        return result.model_dump(mode='json')
 
     @app.get('/api/view-state')
     def get_view_state() -> ActiveViewState:
@@ -287,6 +367,10 @@ def create_app(
             raise HTTPException(422, str(exc)) from exc
         return storage.upsert_orders(orders)
 
+    @app.get('/api/hsbc/sync-times')
+    def hsbc_sync_times() -> dict[str, str | None]:
+        return storage.hsbc_sync_times()
+
     @app.get('/api/orders')
     def list_orders(category: str | None = None, symbol: str | None = None, side: str | None = None,
                     date_from: str | None = None, date_to: str | None = None) -> list[Any]:
@@ -335,6 +419,37 @@ def create_app(
             for item in saved:
                 storage.add_symbol(WatchlistItem(symbol=item.symbol))
         return PositionSyncResponse(synced=len(saved), positions=saved, synced_at=datetime.now(UTC))
+
+    @app.websocket('/ws/hsbc-status')
+    async def hsbc_status_socket(socket: WebSocket) -> None:
+        if socket.headers.get('origin') not in [None, *ORIGINS]:
+            await socket.close(code=1008)
+            return
+        await socket.accept()
+        queue: asyncio.Queue[str] = asyncio.Queue(maxsize=1)
+        hsbc_subscribers.add(queue)
+        queue.put_nowait(hsbc_status.get_status().model_dump_json())
+
+        async def send() -> None:
+            while True:
+                await socket.send_text(await queue.get())
+
+        async def listen() -> None:
+            while (await socket.receive())['type'] != 'websocket.disconnect':
+                pass
+
+        tasks = {asyncio.create_task(send()), asyncio.create_task(listen())}
+        try:
+            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                task.result()
+        except (WebSocketDisconnect, OSError):
+            pass
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            hsbc_subscribers.discard(queue)
 
     @app.websocket('/ws/quotes')
     async def quote_socket(socket: WebSocket) -> None:

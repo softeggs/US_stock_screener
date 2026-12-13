@@ -1,0 +1,131 @@
+(() => {
+  let attemptedPreview = false
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
+  const visible = element => element && element.getClientRects().length > 0
+  async function until(read, message, attempts = 50) {
+    for (let i = 0; i < attempts; i++) {
+      const value = read()
+      if (value) return value
+      await wait(200)
+    }
+    throw new Error(message)
+  }
+  function setInput(input, value) {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+    if (!setter) throw new Error('无法填写银行表单')
+    setter.call(input, value)
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+    input.dispatchEvent(new Event('blur', { bubbles: true }))
+  }
+  function dateValue(input) {
+    const match = input.value.match(/^(\d{4})年(\d{1,2})月(\d{1,2})日$/)
+    return match ? `${match[1]}-${match[2].padStart(2, '0')}-${match[3].padStart(2, '0')}` : ''
+  }
+  function watchReceipt(draft) {
+    let reported = false
+    let scheduled = false
+    const inspect = async () => {
+      scheduled = false
+      if (reported) return
+      const dialog = document.querySelector('#stb-quick-trade-container')
+      if (!visible(dialog)) return
+      const text = dialog.innerText || ''
+      const reference = text.match(/交易(?:號碼|编号|編號)\s*[:：]\s*([A-Z]-[A-Z0-9]+)/i)?.[1]
+      const symbolLine = text.match(/股票(?:編號|编号)\s+([^\s]+)/)?.[1]
+      const side = text.match(/交易\s+(買入|买入|沽出|卖出)/)?.[1]
+      if (!/已收到您的指示/.test(text) || !reference || symbolLine !== draft.symbol ||
+          !(draft.side === 'BUY' ? /^(買入|买入)$/.test(side || '') : /^(沽出|卖出)$/.test(side || ''))) return
+      reported = true
+      try {
+        const result = await chrome.runtime.sendMessage({ type: 'TRADE_RECEIPT', id: draft.requestId, reference })
+        if (!result?.ok) throw new Error('回执上报失败')
+        observer.disconnect()
+      } catch {
+        reported = false
+        setTimeout(inspect, 2000)
+      }
+    }
+    const observer = new MutationObserver(() => {
+      if (!scheduled && !reported) { scheduled = true; setTimeout(inspect, 200) }
+    })
+    observer.observe(document.documentElement, { subtree: true, childList: true, characterData: true })
+    void inspect()
+  }
+  async function prepare(draft) {
+    if (!draft || !/^[A-Z0-9.^=-]{1,15}$/.test(draft.symbol) || !['BUY', 'SELL'].includes(draft.side) ||
+        !/^\d+(\.\d{1,3})?$/.test(String(draft.price)) || Number(draft.price) <= 0 ||
+        !Number.isSafeInteger(draft.quantity) || draft.quantity < 1 || (draft.expiry && !/^\d{4}-\d{2}-\d{2}$/.test(draft.expiry))) throw new Error('预览参数无效')
+    const market = await until(() => [...document.querySelectorAll('[role="tab"]')].find(e => visible(e) && /^(美國|美国)$/.test(e.innerText.trim())), '未找到美国市场')
+    if (market.getAttribute('aria-selected') !== 'true') market.click()
+    const header = await until(() => [...document.querySelectorAll('[role="rowheader"]')].find(e => visible(e) && e.querySelector('p')?.innerText.trim() === draft.symbol), '银行持仓中未找到该股票')
+    if (header.getAttribute('aria-expanded') !== 'true') header.click()
+    const expandedId = header.getAttribute('aria-controls')
+    if (!expandedId) throw new Error('无法定位股票操作区域')
+    const action = await until(() => [...(document.getElementById(expandedId)?.querySelectorAll('button') || [])].find(e => visible(e) && e.innerText.trim() === (draft.side === 'BUY' ? '買入' : '沽出')), '未找到对应买卖入口')
+    action.click()
+    const dialog = await until(() => { const d = document.getElementById('stb-quick-trade-container'); return visible(d) && d.querySelector('#quickTradeprice') ? d : null }, '银行快速买卖页面未加载')
+    if (!new RegExp(`(?:^|\\s)${draft.symbol.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\(US\\)`).test(dialog.innerText)) throw new Error('银行股票代码不一致')
+    const selected = dialog.querySelector(draft.side === 'BUY' ? '#stb_quick_trade_buy_toggle_button' : '#stb_quick_trade_sell_toggle_button')
+    if (!selected || selected.getAttribute('aria-selected') !== 'true') throw new Error('银行买卖方向不一致')
+    if (!/限價盤|限价盘/.test(dialog.querySelector('#orderType')?.innerText || '')) throw new Error('银行订单类型不是限价盘')
+    let price = dialog.querySelector('#quickTradeprice'), quantity = dialog.querySelector('#quickTradequantity'), expiry = dialog.querySelector('#quickTradeexpiryDate')
+    if (!price || !quantity || !expiry) throw new Error('银行表单字段缺失')
+    // 汇丰异步初始化可能在弹窗出现后覆盖输入；等初始信息稳定后填写，并在重绘后重新读取。
+    let previous = ''
+    let stable = 0
+    for (let i = 0; i < 20 && stable < 3; i++) {
+      const snapshot = `${dialog.querySelector('#quickTradeprice')?.value}|${dialog.querySelector('#quickTradeexpiryDate')?.value}`
+      stable = snapshot === previous && dateValue(dialog.querySelector('#quickTradeexpiryDate') || { value: '' }) ? stable + 1 : 0
+      previous = snapshot
+      await wait(500)
+    }
+    if (stable < 3) throw new Error('银行表单尚未加载完成，请重试')
+    let matched = false
+    for (let i = 0; i < 3 && !matched; i++) {
+      price = dialog.querySelector('#quickTradeprice'); quantity = dialog.querySelector('#quickTradequantity')
+      if (!price || !quantity) throw new Error('银行价格或数量字段消失')
+      setInput(price, String(draft.price)); setInput(quantity, String(draft.quantity))
+      await wait(1000)
+      price = dialog.querySelector('#quickTradeprice'); quantity = dialog.querySelector('#quickTradequantity')
+      matched = !!price && !!quantity && Number(price.value.replace(/,/g, '')) === Number(draft.price) && Number(quantity.value.replace(/,/g, '')) === draft.quantity
+    }
+    if (!matched) throw new Error('银行价格或数量未保持，请检查银行页面后重试')
+    expiry = dialog.querySelector('#quickTradeexpiryDate')
+    if (!expiry) throw new Error('银行有效期字段消失')
+    if (draft.expiry) {
+      for (let i = 0; i < 366 && dateValue(expiry) < draft.expiry; i++) {
+        const next = dialog.querySelector('[aria-label="後一天"]')
+        if (!next || next.getAttribute('aria-disabled') === 'true') throw new Error('银行不允许选择该有效期')
+        const before = dateValue(expiry)
+        next.click()
+        await until(() => { expiry = dialog.querySelector('#quickTradeexpiryDate'); return expiry && dateValue(expiry) !== before }, '有效期未更新', 10)
+      }
+      if (dateValue(expiry) !== draft.expiry) throw new Error('银行有效期与请求不一致')
+    }
+    price = dialog.querySelector('#quickTradeprice'); quantity = dialog.querySelector('#quickTradequantity'); expiry = dialog.querySelector('#quickTradeexpiryDate')
+    if (!expiry || !dateValue(expiry)) throw new Error('银行有效期无法识别')
+    if (!price || Number(price.value.replace(/,/g, '')) !== Number(draft.price)) throw new Error('银行价格与请求不一致')
+    if (!quantity || Number(quantity.value.replace(/,/g, '')) !== draft.quantity) throw new Error('银行数量与请求不一致')
+    if (dialog.querySelector(draft.side === 'BUY' ? '#stb_quick_trade_buy_toggle_button' : '#stb_quick_trade_sell_toggle_button')?.getAttribute('aria-selected') !== 'true') throw new Error('银行买卖方向与请求不一致')
+    if (!/限價盤|限价盘/.test(dialog.querySelector('#orderType')?.innerText || '')) throw new Error('银行订单类型不是限价盘')
+    const preview = [...dialog.querySelectorAll('button')].filter(e => visible(e) && e.innerText.trim() === '預覽指示')
+    if (preview.length !== 1 || preview[0].disabled) throw new Error('银行预览按钮不可用')
+    const active = await chrome.runtime.sendMessage({ type: 'CHECK_TRADE_PREVIEW_REQUEST', id: draft.requestId })
+    if (!active?.ok) throw new Error('预览请求已过期或失效')
+    // 只允许进入预览，绝不自动点击银行最终提交按钮。
+    attemptedPreview = true
+    preview[0].click()
+    await until(() => {
+      const text = document.body?.innerText || ''
+      return (!visible(dialog) || !visible(preview[0])) && /預覽|确认|確認/.test(text) && text.includes(draft.symbol)
+    }, '无法确认银行已进入预览，请手动检查页面')
+    watchReceipt(draft)
+    return { ok: true }
+  }
+  chrome.runtime.onMessage.addListener((message, _sender, respond) => {
+    if (message?.type !== 'PREPARE_TRADE_PREVIEW') return false
+    prepare(message.draft).then(respond).catch(error => respond({ ok: false, attemptedPreview, error: String(error?.message || error) }))
+    return true
+  })
+})()

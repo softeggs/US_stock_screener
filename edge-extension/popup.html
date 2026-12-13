@@ -10,6 +10,21 @@
   <main>
     <header><strong>汇丰同步助手</strong><span id="connection" class="pill unknown">状态未知</span></header>
     <p id="last-checked" class="muted">尚未检查</p>
+    <section>
+      <h2>自动续签</h2>
+      <div class="settings">
+        <label for="keepalive-hours">持续时长</label>
+        <select id="keepalive-hours"><option value="1">1 小时</option><option value="2">2 小时</option><option value="3">3 小时</option><option value="4">4 小时</option></select>
+        <button id="start-keepalive">启动 / 重新计时</button>
+        <button id="stop-keepalive">停止续签</button>
+      </div>
+      <p id="keepalive-status" class="muted" role="status">正在读取续签状态…</p>
+    </section>
+    <div class="settings">
+      <button id="start-background">启用后台检查</button>
+      <button id="stop-background" hidden>停止后台检查</button>
+      <span id="background-status" class="muted">后台检查未启用</span>
+    </div>
     <div class="settings">
       <label for="interval">检查间隔</label>
       <select id="interval"><option value="1">每 1 分钟</option><option value="2">每 2 分钟</option><option value="5">每 5 分钟</option><option value="10">每 10 分钟</option><option value="30">每 30 分钟</option><option value="60">每 60 分钟</option></select>
@@ -29,13 +44,23 @@
     <hr>
     <section class="order-tools">
       <h2>交易状况订单</h2>
-      <p class="muted">请打开汇丰「交易状况」页，调整日期/翻页后手动检查。本扩展不会自动翻页。</p>
+      <p class="muted">后台检查仅覆盖专用订单页当前筛选范围；不会自动翻页。也可手动检查已打开的页面。</p>
       <button id="check-orders">检查当前页订单</button>
       <button id="check-order-detail">读取当前订单详情并匹配</button>
       <p id="order-preview" class="muted"></p>
       <ul id="order-list"></ul>
       <button id="sync-orders" class="primary" hidden>确认同步本页订单</button>
+        <button id="review-latest-orders" hidden>查看最新订单预览</button>
+      <button id="dismiss-orders" hidden>放弃待确认订单</button>
       <p id="order-message" role="status" class="message"></p>
+    </section>
+    <section class="debug-tools">
+      <h2>调试日志</h2>
+      <p class="muted">仅保存在本机，最多 200 条；弹窗消失不代表银行已确认续签。</p>
+      <button id="refresh-logs">刷新日志</button>
+      <button id="clear-logs">清除日志</button>
+      <p id="log-status" class="muted" role="status"></p>
+      <ul id="debug-logs"></ul>
     </section>
     <p id="message" role="status" class="message"></p>
     <footer>扩展只读取汇丰页面可见内容，不会自动登录或操作交易。</footer>
