@@ -7,6 +7,28 @@ const TARGET_ORIGIN = 'https://investments4.personal-banking.hsbc.com.hk'
 const debugLog = HsbcDebugLog.create(chrome.storage.local)
 const KEEPALIVE_ALARM = 'hsbc-keepalive-expiry'
 const TRADE_PREVIEW_ALARM = 'hsbc-trade-preview'
+const BANK_STATUS_ALARM = 'hsbc-bank-status'
+
+let workSocket = null
+let workHeartbeat = null
+function connectWorkSocket() {
+  if (typeof WebSocket === 'undefined' || workSocket) return
+  const socket = new WebSocket('ws://127.0.0.1:8000/ws/hsbc-work')
+  workSocket = socket
+  socket.onopen = () => {
+    // 维持 MV3 服务工作线程的本机连接；断开时保留定时器兜底。
+    workHeartbeat = setInterval(() => { if (socket.readyState === WebSocket.OPEN) socket.send('ping') }, 20000)
+    void recoverOpenBankPages(true).catch(() => {})
+  }
+  socket.onmessage = event => { if (event.data === 'trade-preview') void claimTradePreview() }
+  socket.onclose = () => {
+    if (workSocket !== socket) return
+    if (workHeartbeat) clearInterval(workHeartbeat)
+    workHeartbeat = null
+    workSocket = null
+  }
+  socket.onerror = () => socket.close()
+}
 
 let refreshRequestRunning = false
 async function claimRefreshRequest() {
@@ -85,12 +107,24 @@ async function setAlarm() {
   await chrome.alarms.clear('hsbc-holdings-check')
   await HsbcBackground.configureAlarm(chrome.alarms, backgroundEnabled === true, intervalMinutes)
   await chrome.alarms.create(TRADE_PREVIEW_ALARM, { periodInMinutes: 0.5 })
+  await chrome.alarms.create(BANK_STATUS_ALARM, { periodInMinutes: 1 })
 }
 
 let tradePreviewRunning = false
+let tradePreviewWakePending = false
 let activeTradePreview = null
+async function sendTradePreviewOnce(tabId, draft, timeoutMs = 30000) {
+  let timer
+  try {
+    // 银行页面或消息通道卡住时不能重发，避免重复触发交易流程。
+    return await Promise.race([
+      chrome.tabs.sendMessage(tabId, { type: 'PREPARE_TRADE_PREVIEW', draft }),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('银行页面响应超时')), timeoutMs) }),
+    ])
+  } finally { clearTimeout(timer) }
+}
 async function claimTradePreview() {
-  if (tradePreviewRunning) return
+  if (tradePreviewRunning) { tradePreviewWakePending = true; return }
   tradePreviewRunning = true
   let item, tabId
   try {
@@ -112,18 +146,18 @@ async function claimTradePreview() {
     let result
     try {
       // 请求只发送一次：预览期间页面可能跳转，重发会重复操作银行表单。
-      result = await chrome.tabs.sendMessage(tabId, { type: 'PREPARE_TRADE_PREVIEW', draft: { ...item.draft, requestId: item.id } })
+      result = await sendTradePreviewOnce(tabId, { ...item.draft, requestId: item.id })
     } catch {
       await chrome.tabs.update(tabId, { active: true })
       tabId = null
-      throw new Error('银行页面发生跳转，请手动检查是否已进入预览')
+      throw new Error('银行页面未及时响应或发生跳转，请先检查银行页面和订单状态，勿重复提交')
     }
     if (!result?.ok) {
       if (result?.attemptedPreview) { await chrome.tabs.update(tabId, { active: true }); tabId = null }
       throw new Error(result?.error || '无法准备银行预览')
     }
     await chrome.tabs.update(tabId, { active: true })
-    await fetch(`${API}/hsbc/trade-preview/${item.id}/result`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status: 'ready', message: '请在汇丰页面核对并亲自确认' }) })
+    if (!result.readyReported) await fetch(`${API}/hsbc/trade-preview/${item.id}/result`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status: 'ready', message: '请在汇丰页面核对并亲自确认' }) })
     tabId = null
   } catch (error) {
     if (item?.id) await fetch(`${API}/hsbc/trade-preview/${item.id}/result`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status: 'failed', message: String(error?.message || error) }) }).catch(() => {})
@@ -134,6 +168,8 @@ async function claimTradePreview() {
     }
     activeTradePreview = null
     tradePreviewRunning = false
+    // 领取期间收到的新信号不能丢失，但同一请求仍由后端原子领取一次。
+    if (tradePreviewWakePending) { tradePreviewWakePending = false; void claimTradePreview() }
   }
 }
 
@@ -272,7 +308,7 @@ function orderFingerprint(result) {
     dateFrom: result.dateFrom, dateTo: result.dateTo, visibleCount: result.visibleCount })
 }
 
-async function readOwnedOrderDetail(id, reference, original) {
+async function readOwnedOrderDetail(id, reference, original, messageType = 'CHECK_ORDER_DETAIL') {
   await requireBackgroundEnabled()
   const opened = await chrome.tabs.sendMessage(id, { type: 'OPEN_ORDER_DETAIL', reference })
   if (!opened?.ok) throw new Error(opened?.error || '未找到订单详情入口')
@@ -282,7 +318,7 @@ async function readOwnedOrderDetail(id, reference, original) {
     const current = await chrome.tabs.get(id)
     if (!current.url || new URL(current.url).origin !== TARGET_ORIGIN || new URL(current.url).pathname !== '/stb/zh-hk/order-detail') throw new Error('订单详情页面已跳转')
     for (let i = 0; i < 20; i++) {
-      response = await chrome.tabs.sendMessage(id, { type: 'CHECK_ORDER_DETAIL' })
+      response = await HsbcBackground.sendWhenReady(() => chrome.tabs.sendMessage(id, { type: messageType }))
       if (response?.ok) break
       await new Promise(resolve => setTimeout(resolve, 100))
     }
@@ -294,7 +330,7 @@ async function readOwnedOrderDetail(id, reference, original) {
   }
   const restored = await chrome.tabs.get(id)
   if (new URL(restored.url).pathname !== '/stb/zh-hk/order-status') throw new Error('返回订单列表失败')
-  const latest = await chrome.tabs.sendMessage(id, { type: 'CHECK_ORDERS' })
+  const latest = await HsbcBackground.sendWhenReady(() => chrome.tabs.sendMessage(id, { type: 'CHECK_ORDERS' }))
   if (orderFingerprint(original) !== orderFingerprint(latest)) throw new Error('订单列表已变化，请重新检查')
   return response.detail
 }
@@ -326,8 +362,9 @@ const backgroundRunner = HsbcBackground.createRunner({
       })
     await requireBackgroundEnabled()
     if (kind !== 'orders' || !result?.unresolved?.length) return result
-    return HsbcBackground.completeOrderDetails(result,
+    const completed = await HsbcBackground.completeOrderDetails(result,
       reference => readOwnedOrderDetail(id, reference, result), HsbcLogic.applyOrderDetail)
+    return { ...completed, listSnapshot: result }
   }, result => kind === 'holdings' ? result?.ok && result?.status === 'connected' : result?.ok),
   save: async ({ holdings, orders }) => {
     await requireBackgroundEnabled()
@@ -359,6 +396,23 @@ const backgroundRunner = HsbcBackground.createRunner({
           await requireBackgroundEnabled()
           await HsbcLogic.syncOrderSnapshot({ snapshot: { rows: latestOrders.rows }, lastResult: latestOrders, fetchImpl: fetch })
           await chrome.storage.local.set({ orderBaseline: latestOrders.rows, orderPending: null, orderError: '' })
+          // 同步列表后逐笔补充真实成交价；仅采集当前可见页，失败不影响订单同步。
+          const neededResponse = await fetch(`${API}/orders/execution-needed`, { method: 'POST' })
+          if (neededResponse.ok) {
+            const neededList = await neededResponse.json()
+            if (!Array.isArray(neededList)) throw new Error('成交详情待采集列表无效')
+            const needed = new Set(neededList)
+            const { ownedTabs = {} } = await chrome.storage.session.get(['ownedTabs'])
+            const original = latestOrders.listSnapshot || latestOrders
+            for (const order of latestOrders.rows.filter(row => row.executed_quantity > 0 && needed.has(row.reference)).slice(0, 10)) {
+              try {
+                const detail = await readOwnedOrderDetail(ownedTabs.orders, order.reference, original, 'CHECK_EXECUTION_DETAIL')
+                if (detail.reference !== order.reference || detail.symbol !== order.symbol) throw new Error('成交详情与订单不匹配')
+                const saved = await fetch(`${API}/orders/execution-detail`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(detail) })
+                if (!saved.ok) throw new Error('成交详情保存失败')
+              } catch (error) { await debugLog.add('execution_detail_failed').catch(() => {}); break }
+            }
+          }
         } catch (error) {
           await chrome.storage.local.set({ orderError: `订单自动同步失败：${String(error?.message || error)}` })
         }
@@ -371,12 +425,13 @@ let backgroundRunning = null
 let confirmationInProgress = false
 let bootstrapRunning = null
 
-async function bootstrapFromDashboard(sender) {
+async function bootstrapFromDashboard(sender, hasTradingLink = true) {
   let url
   try { url = new URL(sender.url) } catch { return }
   if (sender.id !== chrome.runtime.id || !Number.isInteger(sender.tab?.id) || sender.frameId !== 0 || url.origin !== 'https://www.hsbc.com.hk' || !url.pathname.startsWith('/zh-hk/online/')) return
   // 主页已出现银行的登出入口时先上报登录，股票页面的准备和采集独立进行。
   await reportStatus({ status: 'connected', page: 'other', diagnostic: 'dashboard_authenticated' }).catch(() => undefined)
+  if (!hasTradingLink) return
   const { backgroundEnabled } = await getSettings()
   const { bankLoggedIn } = await chrome.storage.session.get(['bankLoggedIn'])
   if (!backgroundEnabled || bankLoggedIn || bootstrapRunning) return
@@ -523,8 +578,61 @@ async function withConfirmation(kind, expected, sync) {
   finally { confirmationInProgress = false }
 }
 
-chrome.runtime.onInstalled.addListener(() => { void setAlarm() })
-chrome.runtime.onStartup.addListener(() => { void setAlarm() })
+let bankStatusCheck = null
+function recoverOpenBankPages(statusOnly = false) {
+  if (bankStatusCheck) return bankStatusCheck
+  bankStatusCheck = inspectOpenBankPages(statusOnly).finally(() => { bankStatusCheck = null })
+  return bankStatusCheck
+}
+
+async function inspectOpenBankPages(statusOnly) {
+  // 登录状态与采集频率无关；每次从现有页面取证，避免重播旧的“已连接”。
+  if (bootstrapRunning || backgroundRunning) return
+  const tabs = await chrome.tabs.query({ url: ['https://www.hsbc.com.hk/zh-hk/online/*', `${TARGET_ORIGIN}/stb/zh-hk/*`] })
+  const { ownedTabs = {} } = await chrome.storage.session.get(['ownedTabs'])
+  let dashboard = null, expired = false
+  for (const tab of tabs) {
+    if (!Number.isInteger(tab.id) || !tab.url || Object.values(ownedTabs).includes(tab.id)) continue
+    try {
+      const origin = new URL(tab.url).origin
+      const [result] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: () => {
+        const visible = element => element && element.getClientRects().length > 0
+        const logout = [...document.querySelectorAll('button, [data-locale-key="COMMON_LOGOFF"]')].some(element => visible(element) && (/^(登出|log off)$/i.test((element.innerText || '').trim()) || element.getAttribute('data-locale-key') === 'COMMON_LOGOFF'))
+        const tradingLink = [...document.querySelectorAll('a[href^="https://investments4.personal-banking.hsbc.com.hk/stb/"]')].some(visible)
+        const text = document.body?.innerText || ''
+        return { logout, tradingLink, href: location.href,
+          expired: /請重新登入|會話已過期|登入時段已完結|session expired|session timed out/i.test(text),
+          warning: /登入時段即將完結|登入時段即將結束/.test(text) }
+      } })
+      const evidence = result?.result
+      if (!evidence || (evidence.href && evidence.href !== tab.url)) continue
+      if (evidence.expired) { expired = true; continue }
+      if (!evidence.logout || evidence.warning) continue
+      const sender = { id: chrome.runtime.id, tab: { id: tab.id }, frameId: 0, url: tab.url }
+      if (origin === TARGET_ORIGIN) {
+        if (statusOnly) {
+          const { bankObservedTabs = [] } = await chrome.storage.session.get(['bankObservedTabs'])
+          await chrome.storage.session.set({ bankLoggedIn: true, bankObservedTabs: [...new Set([...bankObservedTabs, tab.id])].slice(-50) })
+          await reportStatus({ status: 'connected', page: 'other', diagnostic: '' })
+        } else await handlePageStatus({ status: 'connected', page: 'other', diagnostic: '' }, sender)
+        return
+      }
+      if (origin === 'https://www.hsbc.com.hk' && (evidence.tradingLink || /^\/zh-hk\/online\/dashboard\/?$/.test(new URL(tab.url).pathname))) {
+        dashboard = { sender, tradingLink: evidence.tradingLink }
+      }
+    } catch { /* 页面切换或本机服务未就绪时，由下一轮重新检查。 */ }
+  }
+  if (dashboard) {
+    if (!statusOnly && dashboard.tradingLink) await bootstrapFromDashboard(dashboard.sender)
+    else await reportStatus({ status: 'connected', page: 'other', diagnostic: 'dashboard_authenticated' })
+  } else if (statusOnly) {
+    await reportStatus(expired
+      ? { status: 'expired', page: 'login', diagnostic: 'session_expired' }
+      : { status: 'unknown', page: 'unknown', diagnostic: 'no_authenticated_bank_tab' })
+  }
+}
+chrome.runtime.onInstalled.addListener(() => { void setAlarm(); void recoverOpenBankPages().catch(() => {}) })
+chrome.runtime.onStartup.addListener(() => { void setAlarm(); void recoverOpenBankPages().catch(() => {}) })
 chrome.tabs.onUpdated.addListener((tabId, change) => {
   if (!change.url || !HsbcBackground.isSessionRedirect(change.url)) return
   void (async () => {
@@ -538,7 +646,8 @@ chrome.alarms.onAlarm.addListener(alarm => {
   // 未确认登录时等待用户页面的登录事件，避免每分钟新建登录页。
   if (alarm.name === ALARM) void runWhenLoggedIn().catch(() => undefined)
   if (alarm.name === KEEPALIVE_ALARM) void keepaliveReady.then(configureKeepaliveExpiry).catch(() => {})
-  if (alarm.name === TRADE_PREVIEW_ALARM) { void claimTradePreview(); void claimRefreshRequest() }
+  if (alarm.name === BANK_STATUS_ALARM) void recoverOpenBankPages(true).catch(() => {})
+  if (alarm.name === TRADE_PREVIEW_ALARM) { connectWorkSocket(); void claimTradePreview(); void claimRefreshRequest() }
 })
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'local' && changes.intervalMinutes) void setAlarm()
@@ -569,6 +678,23 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const item = response.ok ? await response.json() : null
       return { ok: item?.id === message.id && item.status === 'working' }
     })().then(sendResponse).catch(() => sendResponse({ ok: false }))
+    return true
+  }
+  if (message?.type === 'AUTHORIZE_TRADE_CONFIRM') {
+    ;(async () => {
+      if (sender.id !== chrome.runtime.id || sender.frameId !== 0 || !Number.isInteger(sender.tab?.id) || !sender.url?.startsWith(`${TARGET_ORIGIN}/stb/zh-hk/`) || !/^[a-f0-9]{32}$/.test(message.id || '')) return { ok: false, error: '银行页面身份校验失败' }
+      // 页面归属保存在 session 中，服务工作线程重启后仍能核验。
+      const key = `tradePreview:${sender.tab.id}`
+      if ((await chrome.storage.session.get([key]))[key] !== message.id) return { ok: false, error: '银行页面与请求不匹配' }
+      const response = await fetch(`${API}/hsbc/trade-preview/${message.id}`)
+      if (!response.ok) return { ok: false, error: `读取订单请求失败（${response.status}）` }
+      const item = response.ok ? await response.json() : null
+      if (item?.status !== 'working') return { ok: false, error: `订单请求状态不可确认（${item?.status || '未知'}）` }
+      if (item.draft?.auto_confirm !== true) return { ok: false, error: '本次订单未授权自动确认' }
+      // 提交前先登记等待回执，避免银行快速返回时漏掉回执。
+      const ready = await fetch(`${API}/hsbc/trade-preview/${message.id}/result`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status: 'ready', message: '正在提交银行指示，等待银行回执' }) })
+      return ready.ok ? { ok: true } : { ok: false, error: `登记银行回执状态失败（${ready.status}）` }
+    })().then(sendResponse).catch(() => sendResponse({ ok: false, error: '无法连接本机订单服务' }))
     return true
   }
   if (message?.type === 'START_KEEPALIVE' || message?.type === 'STOP_KEEPALIVE') {
@@ -625,7 +751,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true
   }
   if (message?.type === 'DASHBOARD_CONNECTED') {
-    bootstrapFromDashboard(sender).then(() => sendResponse({ ok: true })).catch(error => sendResponse({ ok: false, error: String(error?.message || error) }))
+    bootstrapFromDashboard(sender, message.hasTradingLink !== false).then(() => sendResponse({ ok: true })).catch(error => sendResponse({ ok: false, error: String(error?.message || error) }))
     return true
   }
   if (message?.type === 'RUN_CHECK') {
@@ -702,3 +828,4 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 })
 
 void setAlarm()
+connectWorkSocket()

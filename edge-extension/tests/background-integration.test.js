@@ -52,6 +52,7 @@ test('登录后完整数据自动同步，异常订单不写入且停止后不�
       calls.push([url, options])
       if (/\/sync$/.test(url)) syncCounter++
       return { ok: true, json: async () => url.endsWith('/api/positions') ? [{ symbol: 'A', note: '保留备注' }]
+        : url.endsWith('/execution-needed') ? []
         : url.endsWith('/refresh-claim') ? refreshRequest
         : url.endsWith('/sync-times') ? { positions: new Date(100000 + syncCounter * 1000).toISOString(), orders: new Date(100000 + syncCounter * 1000).toISOString() }
         : ({ items: [{ symbol: 'A', shares: 1, available_shares: 1, avg_cost: 1 }], warnings: [] }) }
@@ -60,6 +61,24 @@ test('登录后完整数据自动同步，异常订单不写入且停止后不�
   for (const file of ['logic.js', 'background.js', 'debug-log.js', 'keepalive.js']) vm.runInContext(await readFile(new URL(`../${file}`, import.meta.url), 'utf8'), context)
   context.importScripts = () => {}
   vm.runInContext(await readFile(new URL('../service-worker.js', import.meta.url), 'utf8'), context)
+  const recoveryTabs = [{ id: 501, url: 'https://www.hsbc.com.hk/zh-hk/online/dashboard/' }]
+  api.tabs.query = async () => recoveryTabs
+  api.scripting = { executeScript: async () => [{ result: { logout: true, tradingLink: true, expired: false } }] }
+  await vm.runInContext('recoverOpenBankPages()', context)
+  assert.equal(JSON.parse(calls.filter(([url]) => url.endsWith('/hsbc/status')).at(-1)[1].body).diagnostic, 'dashboard_authenticated')
+  const reportsBeforeExpired = calls.filter(([url]) => url.endsWith('/hsbc/status')).length
+  api.scripting.executeScript = async () => [{ result: { logout: true, tradingLink: true, expired: true } }]
+  await vm.runInContext('recoverOpenBankPages()', context)
+  assert.equal(calls.filter(([url]) => url.endsWith('/hsbc/status')).length, reportsBeforeExpired)
+  // 模拟服务重连：即使快捷入口不在页面，也应重新验证并上报已登录主页。
+  api.scripting.executeScript = async () => [{ result: { logout: true, tradingLink: false, expired: false } }]
+  await vm.runInContext('recoverOpenBankPages(true)', context)
+  assert.equal(JSON.parse(calls.filter(([url]) => url.endsWith('/hsbc/status')).at(-1)[1].body).diagnostic, 'dashboard_authenticated')
+  assert.equal(tabs.size, 0, '状态心跳不应打开交易页面')
+  api.scripting.executeScript = async () => [{ result: { logout: true, tradingLink: false, expired: true } }]
+  await vm.runInContext('recoverOpenBankPages(true)', context)
+  assert.equal(JSON.parse(calls.filter(([url]) => url.endsWith('/hsbc/status')).at(-1)[1].body).status, 'expired')
+  api.tabs.query = async () => []
   const send = (message, sender = { id: 'test-extension' }) => new Promise(resolve => handlers.message(message, sender, resolve))
   assert.equal((await send({ type: 'START_KEEPALIVE', hours: 5 })).ok, false)
   assert.equal((await send({ type: 'START_KEEPALIVE', hours: 4 })).ok, true)

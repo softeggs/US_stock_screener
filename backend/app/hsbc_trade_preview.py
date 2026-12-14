@@ -5,7 +5,7 @@ from time import monotonic
 from typing import Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 
 class TradePreviewDraft(BaseModel):
@@ -16,6 +16,7 @@ class TradePreviewDraft(BaseModel):
     price: Decimal = Field(gt=0, max_digits=12, decimal_places=3)
     quantity: int = Field(gt=0, le=1_000_000)
     expiry: date | None = None
+    auto_confirm: StrictBool = False
 
 
 class TradePreviewQueue:
@@ -31,7 +32,7 @@ class TradePreviewQueue:
             if any(item['status'] in ('waiting', 'working') for item in self._items.values()):
                 raise ValueError('已有交易预览正在处理')
             item = {'id': uuid4().hex, 'status': 'waiting', 'draft': draft.model_dump(mode='json'),
-                    'created': monotonic(), 'message': ''}
+                    'created': monotonic(), 'ready_since': None, 'message': ''}
             self._items[item['id']] = item
             return self._public(item)
 
@@ -39,12 +40,19 @@ class TradePreviewQueue:
         for request_id, item in list(self._items.items()):
             age = monotonic() - item['created']
             if item['status'] in ('waiting', 'working') and age > 120:
-                item.update(status='expired', message='预览请求已过期，请重新发起')
+                item.update(status='expired', message='提交未完成，请先到汇丰交易状况核对，避免重复下单')
             if age > 7200:
                 del self._items[request_id]
 
     def _public(self, item: dict) -> dict:
-        return {key: value for key, value in item.items() if key != 'created'}
+        return {key: value for key, value in item.items() if key not in ('created', 'ready_since')} | {
+            'receipt_delayed': item['status'] == 'ready' and monotonic() - item['ready_since'] >= 120,
+        }
+
+    def submissions(self) -> list[dict]:
+        with self._lock:
+            self._expire()
+            return [self._public(item) for item in reversed(self._items.values()) if item['status'] != 'submitted'][:20]
 
     def status(self, request_id: str) -> dict | None:
         with self._lock:
@@ -68,4 +76,7 @@ class TradePreviewQueue:
             if not item or item['status'] != ('ready' if status == 'submitted' else 'working'):
                 return False
             item.update(status=status, message=message[:200])
+            if status == 'ready':
+                # 超时提示不结束回执监听，银行迟到的确认仍可登记。
+                item['ready_since'] = monotonic()
             return True

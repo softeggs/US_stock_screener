@@ -1,4 +1,6 @@
+import json
 import sqlite3
+from typing import Any
 from datetime import UTC, datetime
 from contextlib import contextmanager
 from pathlib import Path
@@ -9,6 +11,8 @@ from .schemas import (
     TradePlanCreate, TradePlanItem, WatchlistItem,
 )
 from .hsbc_orders import HsbcOrderInput, OrderItem, OrderSummary, classify_status
+from .hsbc_profit import ExecutionDetail, calculate_realized
+from decimal import Decimal
 
 DEFAULT_SYMBOLS = ('AAPL', 'NVDA', 'MSFT', 'TSLA', 'QQQ', 'SPY')
 
@@ -65,6 +69,10 @@ class Storage:
                 );
                 CREATE TABLE IF NOT EXISTS hsbc_sync_times (
                     kind TEXT PRIMARY KEY, synced_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS hsbc_execution_details (
+                    reference TEXT PRIMARY KEY, symbol TEXT NOT NULL, executions TEXT NOT NULL,
+                    fee_total TEXT, fees_complete INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL
                 );
             ''')
             # 用户主动清空自选后不应被下一次启动重新填满。
@@ -227,6 +235,36 @@ class Storage:
         result: dict[str, str | None] = {'positions': None, 'orders': None}
         result.update({row['kind']: row['synced_at'] for row in rows})
         return result
+
+    def save_execution_detail(self, detail: ExecutionDetail) -> None:
+        with self.connect() as db:
+            row = db.execute('SELECT symbol,executed_quantity FROM hsbc_orders WHERE reference=?', (detail.reference,)).fetchone()
+            if not row or row['symbol'] != detail.symbol or sum((item.quantity for item in detail.executions), Decimal(0)) != Decimal(str(row['executed_quantity'])):
+                raise ValueError('成交详情与已同步订单不匹配')
+            db.execute('''INSERT INTO hsbc_execution_details(reference,symbol,executions,fee_total,fees_complete,updated_at)
+                VALUES (?,?,?,?,?,?) ON CONFLICT(reference) DO UPDATE SET symbol=excluded.symbol,
+                executions=excluded.executions,fee_total=excluded.fee_total,fees_complete=excluded.fees_complete,updated_at=excluded.updated_at''',
+                (detail.reference, detail.symbol, json.dumps([item.model_dump(mode='json') for item in detail.executions]),
+                 str(detail.fee_total) if detail.fee_total is not None else None, int(detail.fees_complete), datetime.now(UTC).isoformat()))
+
+    def realized_profit(self) -> dict[str, Any]:
+        with self.connect() as db:
+            rows = db.execute('''SELECT o.symbol,o.side,o.currency,o.order_date,o.order_type,o.price,
+                o.executed_quantity,d.executions,d.fee_total,d.fees_complete
+                FROM hsbc_orders o LEFT JOIN hsbc_execution_details d ON o.reference=d.reference AND o.symbol=d.symbol
+                WHERE o.executed_quantity > 0''').fetchall()
+            orders = [{**dict(row), 'executions': json.loads(row['executions']) if row['executions'] else None,
+                       'fee_total': row['fee_total'] if row['fees_complete'] else None} for row in rows]
+            positions = {row['symbol']: Decimal(str(row['shares'])) for row in db.execute('SELECT symbol,shares FROM positions')}
+        return calculate_realized(orders, positions)
+
+    def missing_execution_references(self) -> list[str]:
+        with self.connect() as db:
+            rows = db.execute('''SELECT o.reference,o.executed_quantity,d.symbol,d.executions,o.symbol AS order_symbol
+                FROM hsbc_orders o LEFT JOIN hsbc_execution_details d ON o.reference=d.reference
+                WHERE o.executed_quantity > 0''').fetchall()
+        return [row['reference'] for row in rows if not row['executions'] or row['symbol'] != row['order_symbol'] or
+                sum((Decimal(str(item['quantity'])) for item in json.loads(row['executions'])), Decimal(0)) != Decimal(str(row['executed_quantity']))]
 
     def orders(self, category: str | None = None, symbol: str | None = None, side: str | None = None,
                date_from: str | None = None, date_to: str | None = None) -> list[OrderItem]:

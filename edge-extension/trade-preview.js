@@ -113,13 +113,42 @@
     if (preview.length !== 1 || preview[0].disabled) throw new Error('银行预览按钮不可用')
     const active = await chrome.runtime.sendMessage({ type: 'CHECK_TRADE_PREVIEW_REQUEST', id: draft.requestId })
     if (!active?.ok) throw new Error('预览请求已过期或失效')
-    // 只允许进入预览，绝不自动点击银行最终提交按钮。
+    const expectedExpiry = dateValue(expiry)
     attemptedPreview = true
     preview[0].click()
     await until(() => {
       const text = document.body?.innerText || ''
       return (!visible(dialog) || !visible(preview[0])) && /預覽|确认|確認/.test(text) && text.includes(draft.symbol)
     }, '无法确认银行已进入预览，请手动检查页面')
+    if (draft.auto_confirm === true) {
+      // 预览页是银行实际提交依据，必须逐项核对；缺失或歧义时停止自动提交。
+      const review = document.querySelector('#stb-quick-trade-container')
+      const verify = () => {
+        if (!visible(review)) throw new Error('无法识别银行核对页面，请手动检查')
+        const text = review.innerText || ''
+        const field = pattern => text.match(pattern)?.[1]?.trim()
+        const direction = field(/(?:^|\n)交易\s*\n\s*(買入|买入|沽出|卖出)(?:\s|$)/)
+        const symbol = field(/股票(?:編號|编号)\s*\n\s*([^\s]+)/)
+        const type = field(/指示類別\s*\n\s*([^\n]+)/)
+        const market = field(/市場\s*\n\s*([^\n]+)/)
+        const amount = field(/價格\s*[（(]美元[）)]\s*\n\s*([\d,.]+)/)
+        const shares = field(/訂購數量\s*\n\s*([\d,]+)\s*股/)
+        const date = field(/有效期至\s*\n\s*(\d{4}年\d{1,2}月\d{1,2}日)/)
+        if (symbol !== draft.symbol || direction !== (draft.side === 'BUY' ? '買入' : '沽出') || type !== '限價盤' || market !== '美國' ||
+            !amount || Number(amount.replace(/,/g, '')) !== Number(draft.price) || !shares || Number(shares.replace(/,/g, '')) !== draft.quantity ||
+            !date || dateValue({ value: date }) !== expectedExpiry) throw new Error('银行核对页面信息不完整或与请求不一致，请手动检查')
+        const buttons = [...review.querySelectorAll('button')].filter(button => visible(button) && /^(確認|确认)$/.test(button.innerText.trim()) && !button.disabled)
+        if (buttons.length !== 1) throw new Error('银行最终确认按钮无法唯一识别，请手动检查')
+        return buttons[0]
+      }
+      verify()
+      const authorized = await chrome.runtime.sendMessage({ type: 'AUTHORIZE_TRADE_CONFIRM', id: draft.requestId })
+      if (!authorized?.ok) throw new Error(`${authorized?.error || '自动确认请求未获授权'}，请手动检查银行页面`)
+      const button = verify()
+      watchReceipt(draft)
+      button.click()
+      return { ok: true, readyReported: true }
+    }
     watchReceipt(draft)
     return { ok: true }
   }

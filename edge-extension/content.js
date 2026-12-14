@@ -291,6 +291,32 @@
       } catch (error) { sendResponse({ ok: false, error: String(error?.message || error) }) }
       return false
     }
+    if (message?.type === 'CHECK_EXECUTION_DETAIL') {
+      try {
+        if (!location.pathname.endsWith('/order-detail')) throw new Error('请打开订单详情页')
+        const info = document.querySelector('#stb_full_trade_cancel_modify_order_info_table')
+        const field = key => info?.querySelector(`[data-locale-key="${key}"]`)?.closest('li')?.querySelectorAll(':scope > p')[1]?.innerText?.trim() || ''
+        const reference = field('ORDER_DETAIL_REFERENCE_NUMBER'), symbol = field('COMMON_SYMBOL').toUpperCase()
+        const container = document.querySelector('#stb-order-detail-execution-table')
+        const groups = [...(container?.querySelectorAll('ul > li') || [])]
+        if (!reference || !symbol || !groups.length) throw new Error('未找到成交详情')
+        const executions = groups.map(group => {
+          const dateText = group.querySelector('h3 button')?.innerText || ''
+          const match = dateText.match(/(\d{4})年(\d{1,2})月(\d{1,2})日/)
+          const value = key => group.querySelector(`[data-locale-key="${key}"]`)?.closest('dt')?.nextElementSibling?.innerText || ''
+          const number = text => { const m = text.replace(/,/g, '').match(/^\s*(\d+(?:\.\d+)?)/); return m ? Number(m[1]) : null }
+          const date = match ? `${match[1]}-${match[2].padStart(2, '0')}-${match[3].padStart(2, '0')}` : ''
+          const quantity = number(value('ORDER_STATUS_EXECUTED_SHARES')), price = number(value('ORDER_STATUS_EXECUTION_PRICE'))
+          const brokerageLabel = [...group.querySelectorAll('dt')].find(node => /^(經紀佣金|经纪佣金)$/.test(node.innerText.trim()))
+          const brokerage = brokerageLabel ? number(brokerageLabel.nextElementSibling?.innerText || '') : null
+          if (!date || !quantity || !price) throw new Error('成交详情不完整或未展开')
+          return { date, quantity, price, brokerage }
+        })
+        // 经纪佣金不等于全部交易费用；缺少完整费用汇总时不能视为零。
+        sendResponse({ ok: true, detail: { reference, symbol, executions, fee_total: null, fees_complete: false } })
+      } catch (error) { sendResponse({ ok: false, error: String(error?.message || error) }) }
+      return false
+    }
     if (message?.type === 'CHECK_ORDER_DETAIL') {
       try {
         if (!location.pathname.endsWith('/order-detail')) throw new Error('请打开订单详情页')

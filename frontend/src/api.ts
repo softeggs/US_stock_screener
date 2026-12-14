@@ -3,6 +3,13 @@ export interface HsbcStatus {
   status: HsbcConnectionState; page: 'holdings' | 'login' | 'other' | 'unknown';
   checked_at: string | null; stale: boolean; diagnostic: string;
 }
+export interface TradeSubmission {
+  id: string
+  status: 'waiting' | 'working' | 'ready' | 'failed' | 'expired' | 'submitted'
+  message: string
+  receipt_delayed: boolean
+  draft: { symbol: string; side: 'BUY' | 'SELL'; quantity: number; price: string }
+}
 export type Source = 'alpaca' | 'yahoo' | 'finnhub' | 'mock'
 export type Interval = '1m' | '5m' | '15m' | '1h' | '1d'
 export type TimeZoneMode = 'et' | 'cn'

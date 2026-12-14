@@ -105,6 +105,23 @@ test('content script reads correctly aligned fields from a synthetic order row',
   assert.equal(result.rows[0].executed_quantity, 1)
 })
 
+test('成交详情读取实际价格并把缺少的完整费用保留为未知', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const vm = await import('node:vm')
+  const info = { querySelector: selector => ({ closest: () => ({ querySelectorAll: () => [{}, { innerText: selector.includes('REFERENCE') ? 'P-123' : 'AAPL' }] }) }) }
+  const item = { querySelector: selector => selector === 'h3 button' ? { innerText: '2026年12月14日' } : ({ closest: () => ({ nextElementSibling: { innerText: selector.includes('SHARES') ? '2 股' : '10.250 美元' } }) }), querySelectorAll: () => [] }
+  const container = { querySelectorAll: () => [item] }
+  let listener
+  const context = { HsbcLogic: globalThis.HsbcLogic, document: { querySelector: selector => selector.includes('execution-table') ? container : info }, location: { pathname: '/stb/zh-hk/order-detail' }, chrome: { runtime: { onMessage: { addListener: fn => { listener = fn } } } } }
+  vm.runInNewContext(await readFile(new URL('../content.js', import.meta.url), 'utf8'), context)
+  const result = await new Promise(resolve => listener({ type: 'CHECK_EXECUTION_DETAIL' }, {}, resolve))
+  assert.equal(result.ok, true)
+  assert.equal(result.detail.executions[0].price, 10.25)
+  assert.equal(result.detail.executions[0].date, '2026-12-14')
+  assert.equal(result.detail.fee_total, null)
+  assert.equal(result.detail.fees_complete, false)
+})
+
 test('recognizes both market-price glyphs seen on HSBC pages', () => {
   assert.equal(globalThis.HsbcLogic.classifyOrderType('巿價盤'), 'MARKET')
   assert.equal(globalThis.HsbcLogic.classifyOrderType('市價盤'), 'MARKET')

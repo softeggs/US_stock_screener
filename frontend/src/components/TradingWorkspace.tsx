@@ -81,7 +81,7 @@ export default memo(function TradingWorkspace({ symbol, quotes, positions, selec
   plans: Plan[]; notify: (value: string) => void; remove: (id: number) => void;
 }) {
   return <aside className="min-w-0">
-    <PositionsPanel positions={positions} quotes={quotes} selected={symbol} select={selectSymbol} onChange={onPositionsChange} onRefresh={onRefreshPositions} notify={notify} />
+    <PositionsPanel positions={positions} quotes={quotes} selected={symbol} select={selectSymbol} onChange={onPositionsChange} onRefresh={onRefreshPositions} notify={notify} openBank={() => openHsbc(notify)} />
     {!window.screenerDesktop && <a className="button justify-center" href={HSBC} target="_blank" rel="noopener noreferrer"><ExternalLink size={14} /> 在新标签打开汇丰网银</a>}
     <SessionTimer />
     <TradePlans plans={plans} remove={remove} />
