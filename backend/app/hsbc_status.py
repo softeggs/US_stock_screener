@@ -47,6 +47,11 @@ class HsbcStatusStore:
         with self._lock:
             return self._response(self._clock())
 
+    def invalidate(self) -> None:
+        with self._lock:
+            self._report = None
+            self._received_at = None
+
     def _response(self, now: float) -> HsbcStatusResponse:
         report = self._report
         received_at = self._received_at

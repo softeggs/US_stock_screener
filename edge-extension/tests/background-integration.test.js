@@ -152,4 +152,15 @@ test('登录后完整数据自动同步，异常订单不写入且停止后不�
   const before = next
   for (let i = 0; i < 4; i++) await vm.runInContext('runWhenLoggedIn()', context)
   assert.equal(next, before, '未登录时定时检查不得反复创建银行页面')
+  vm.runInContext('bootstrapRunning = new Promise(resolve => { globalThis.finishBootstrap = resolve })', context)
+  refreshRequest = { id: 'during-bootstrap', kind: 'positions' }
+  const checking = vm.runInContext('claimRefreshRequest()', context)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(calls.some(([url]) => url.endsWith('/refresh/during-bootstrap/result')), false)
+  session.bankLoggedIn = true
+  local.lastResult = { ok: true }
+  syncCounter++
+  context.finishBootstrap()
+  await checking
+  assert.equal(JSON.parse(calls.find(([url]) => url.endsWith('/refresh/during-bootstrap/result'))[1].body).ok, true)
 })

@@ -2,6 +2,7 @@ export type HsbcConnectionState = 'connected' | 'expired' | 'unknown'
 export interface HsbcStatus {
   status: HsbcConnectionState; page: 'holdings' | 'login' | 'other' | 'unknown';
   checked_at: string | null; stale: boolean; diagnostic: string;
+  extension_online?: boolean;
 }
 export interface TradeSubmission {
   id: string

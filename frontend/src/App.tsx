@@ -63,18 +63,24 @@ export default function App() {
     if (!loaded) return
     const controller = new AbortController(), signal = controller.signal
     let timer = 0
+    let checking = false
     async function refreshHsbcStatus() {
+      if (checking) return
+      checking = true
+      window.clearTimeout(timer)
       try {
-        const status = await api<HsbcStatus>('/hsbc/status', 'GET', undefined, signal)
+        const status = await api<HsbcStatus>('/hsbc/status', 'GET', undefined, AbortSignal.any([signal, AbortSignal.timeout(5000)]))
         if (!signal.aborted) { setHsbcStatus(status); setHsbcStatusUnavailable(false) }
       } catch {
         if (!signal.aborted) { setHsbcStatus(null); setHsbcStatusUnavailable(true) }
       } finally {
+        checking = false
         if (!signal.aborted) timer = window.setTimeout(refreshHsbcStatus, 60_000)
       }
     }
     void refreshHsbcStatus()
-    return () => { controller.abort(); clearTimeout(timer) }
+    window.addEventListener('focus', refreshHsbcStatus)
+    return () => { controller.abort(); clearTimeout(timer); window.removeEventListener('focus', refreshHsbcStatus) }
   }, [loaded])
 
   useEffect(() => {

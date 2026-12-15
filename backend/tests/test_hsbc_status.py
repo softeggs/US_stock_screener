@@ -70,6 +70,30 @@ def test_status_change_is_pushed_immediately_without_polling(tmp_path: Path) -> 
             assert update['page'] == 'other'
 
 
+def test_extension_reconnect_and_refresh_wakeup_are_independent_of_bank_login(tmp_path: Path) -> None:
+    gui = {'origin': 'http://127.0.0.1:5173'}
+    with TestClient(create_app(tmp_path)) as client:
+        with client.websocket_connect('/ws/hsbc-status', headers=gui) as status:
+            assert status.receive_json()['extension_online'] is False
+            for _ in range(2):
+                with client.websocket_connect('/ws/hsbc-work', headers={'origin': EXTENSION_ORIGIN}) as work:
+                    assert work.receive_text() == 'trade-preview'
+                    connected = status.receive_json()
+                    assert connected['extension_online'] is True
+                    assert connected['status'] == 'unknown'
+                    work.send_text('ping')
+                    assert work.receive_text() == 'pong'
+                    assert client.post('/api/hsbc/refresh/positions', headers=gui).status_code == 200
+                    assert work.receive_text() == 'trade-preview'
+                    report = client.post('/api/hsbc/status', headers={'origin': EXTENSION_ORIGIN},
+                                         json={'status': 'connected', 'page': 'holdings'})
+                    assert report.status_code == 200
+                    assert status.receive_json()['status'] == 'connected'
+                disconnected = status.receive_json()
+                assert disconnected['extension_online'] is False
+                assert disconnected['status'] == 'unknown'
+
+
 def test_status_report_rejects_disallowed_origin_when_configured(tmp_path: Path) -> None:
     app = create_app(tmp_path, allowed_extension_origin='chrome-extension://approvedextensionid000000000000')
     with TestClient(app) as client:
@@ -94,5 +118,5 @@ def test_status_report_rejects_disallowed_origin_when_configured(tmp_path: Path)
             json={'status': 'connected', 'page': 'holdings', 'diagnostic': 'holdings_detected'},
         )
         response = client.get('/api/hsbc/status').json()
-        assert set(response) == {'status', 'page', 'checked_at', 'stale', 'diagnostic'}
+        assert set(response) == {'status', 'page', 'checked_at', 'stale', 'diagnostic', 'extension_online'}
         assert 'raw_text' not in response

@@ -16,16 +16,23 @@ const colors: Record<HsbcStatus['status'], string> = {
 interface Props { status: HsbcStatus | null; unavailable?: boolean }
 
 export default function HsbcConnectionStatus({ status, unavailable = false }: Props) {
-  const state = unavailable ? 'unknown' : status?.status ?? 'unknown'
+  const extensionOffline = status?.extension_online === false
+  const state = unavailable || extensionOffline ? 'unknown' : status?.status ?? 'unknown'
+  const label = unavailable ? '本机服务未连接'
+    : extensionOffline ? '汇丰扩展未连接'
+      : state === 'connected' && status?.diagnostic === 'dashboard_authenticated' ? '汇丰已登录'
+        : state === 'connected' && status?.diagnostic === 'trading_platform_initializing' ? '股票交易平台准备中'
+          : labels[state]
   const checkedAt = status?.checked_at ? new Date(status.checked_at).toLocaleTimeString() : null
   const detail = unavailable
     ? '本机状态服务暂不可用'
+    : extensionOffline ? '等待 Chrome 扩展连接'
     : checkedAt
       ? `最近检查 ${checkedAt}${status?.page === 'holdings' ? ' · 持仓页' : status?.page === 'other' && status?.diagnostic === 'dashboard_authenticated' ? ' · 银行主页' : ''}`
       : '等待浏览器扩展首次检查'
   return <span className="connection-status" title={detail}>
     <i aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${colors[state]}`} />
-    {state === 'connected' ? <><span className="sr-only">{labels[state]}</span><ConnectedText label={labels[state]} /></> : labels[state]}
+    {state === 'connected' ? <><span className="sr-only">{label}</span><ConnectedText label={label} /></> : label}
     <span className="sr-only md:not-sr-only text-slate-500">{detail}</span>
   </span>
 }

@@ -11,21 +11,43 @@ const BANK_STATUS_ALARM = 'hsbc-bank-status'
 
 let workSocket = null
 let workHeartbeat = null
+let workRetry = null
+let workRetryDelay = 1000
 function connectWorkSocket() {
   if (typeof WebSocket === 'undefined' || workSocket) return
+  clearTimeout(workRetry)
+  workRetry = null
   const socket = new WebSocket('ws://127.0.0.1:8000/ws/hsbc-work')
   workSocket = socket
+  let lastPong = null
+  const opening = setTimeout(() => socket.close(), 8000)
   socket.onopen = () => {
-    // 维持 MV3 服务工作线程的本机连接；断开时保留定时器兜底。
-    workHeartbeat = setInterval(() => { if (socket.readyState === WebSocket.OPEN) socket.send('ping') }, 20000)
+    clearTimeout(opening)
+    workRetryDelay = 1000
+    // 收到过 pong 才启用回执超时，兼容尚未重启的旧版桌面服务。
+    const ping = () => {
+      if (lastPong !== null && Date.now() - lastPong > 45000) socket.close()
+      else if (socket.readyState === WebSocket.OPEN) socket.send('ping')
+    }
+    ping()
+    workHeartbeat = setInterval(ping, 20000)
     void recoverOpenBankPages(true).catch(() => {})
   }
-  socket.onmessage = event => { if (event.data === 'trade-preview') void claimTradePreview() }
+  socket.onmessage = event => {
+    if (event.data === 'pong') lastPong = Date.now()
+    if (event.data === 'trade-preview') {
+      void claimTradePreview()
+      void claimRefreshRequest()
+    }
+  }
   socket.onclose = () => {
+    clearTimeout(opening)
     if (workSocket !== socket) return
     if (workHeartbeat) clearInterval(workHeartbeat)
     workHeartbeat = null
     workSocket = null
+    workRetry = setTimeout(connectWorkSocket, workRetryDelay)
+    workRetryDelay = Math.min(workRetryDelay * 2, 30000)
   }
   socket.onerror = () => socket.close()
 }
@@ -40,23 +62,36 @@ async function claimRefreshRequest() {
     if (!response.ok) throw new Error('无法领取检查请求')
     request = await response.json()
     if (!request) return
-    const { bankLoggedIn } = await chrome.storage.session.get(['bankLoggedIn'])
     const { backgroundEnabled } = await getSettings()
-    if (!bankLoggedIn) throw new Error('请先在 Chrome 登录汇丰并进入股票交易平台')
     if (!backgroundEnabled) throw new Error('请在汇丰同步助手中启用后台检查')
-    const beforeResponse = await fetch(`${API}/hsbc/sync-times`)
-    if (!beforeResponse.ok) throw new Error('无法读取同步时间，请检查本机服务')
-    const before = (await beforeResponse.json())[request.kind]
+    const syncTime = async () => {
+      const response = await fetch(`${API}/hsbc/sync-times`)
+      if (!response.ok) throw new Error('无法读取同步时间，请检查本机服务')
+      return (await response.json())[request.kind]
+    }
+    const before = await syncTime()
+    const advanced = after => Boolean(after && (!before || Date.parse(after) > Date.parse(before)))
+    let syncedDuringRecovery = false
+    const { bankLoggedIn } = await chrome.storage.session.get(['bankLoggedIn'])
+    if (bootstrapRunning || !bankLoggedIn) {
+      // 银行主页已登录时，等交易平台初始化完成再判断能否采集。
+      if (bootstrapRunning) await bootstrapRunning
+      else await recoverOpenBankPages()
+      syncedDuringRecovery = advanced(await syncTime())
+    }
+    if (!(await chrome.storage.session.get(['bankLoggedIn'])).bankLoggedIn) {
+      throw new Error('股票交易平台未就绪，请在 Chrome 登录汇丰并打开股票交易页面')
+    }
     // 与定时检查共用单次采集，避免并发页面相互干扰；本轮会同时更新持仓和订单。
-    if (backgroundRunning) await backgroundRunning
-    else if (!await runBackgroundCheck()) throw new Error('后台检查正在进行，请稍后重试')
+    if (!syncedDuringRecovery) {
+      if (backgroundRunning) await backgroundRunning
+      else if (!await runBackgroundCheck()) throw new Error('后台检查正在进行，请稍后重试')
+    }
     const state = await getSettings()
     const error = request.kind === 'positions' ? state.lastError : state.orderError
     const result = request.kind === 'positions' ? state.lastResult : state.orderResult
     if (error || !result?.ok) throw new Error(error || '汇丰数据不完整，未同步')
-    const timesResponse = await fetch(`${API}/hsbc/sync-times`)
-    const after = timesResponse.ok ? (await timesResponse.json())[request.kind] : null
-    if (!after || (before && Date.parse(after) <= Date.parse(before))) throw new Error('未确认本次同步成功，请重试')
+    if (!advanced(await syncTime())) throw new Error('未确认本次同步成功，请重试')
     await fetch(`${API}/hsbc/refresh/${request.id}/result`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ok: true, message: '检查并同步完成' }) })
   } catch (error) {
     if (request?.id) await fetch(`${API}/hsbc/refresh/${request.id}/result`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ok: false, message: String(error?.message || error) }) }).catch(() => {})
@@ -176,6 +211,7 @@ async function claimTradePreview() {
 async function reportStatus(payload) {
   await fetch(`${API}/hsbc/status`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+    signal: typeof AbortSignal !== 'undefined' ? AbortSignal.timeout(5000) : undefined,
   }).then(response => {
     if (!response.ok) throw new Error(`状态上报失败 (${response.status})`)
   })
@@ -517,7 +553,10 @@ async function runBackgroundCheck(forConfirmation = false) {
 async function runWhenLoggedIn() {
   if (bootstrapRunning) return false
   const { bankLoggedIn } = await chrome.storage.session.get(['bankLoggedIn'])
-  if (!bankLoggedIn) return false
+  if (!bankLoggedIn) {
+    await recoverOpenBankPages()
+    return false
+  }
   return runBackgroundCheck()
 }
 
@@ -579,17 +618,22 @@ async function withConfirmation(kind, expected, sync) {
 }
 
 let bankStatusCheck = null
+let bankStatusOnly = false
 function recoverOpenBankPages(statusOnly = false) {
-  if (bankStatusCheck) return bankStatusCheck
+  if (bankStatusCheck) {
+    if (!statusOnly && bankStatusOnly) return bankStatusCheck.catch(() => {}).then(() => recoverOpenBankPages())
+    return bankStatusCheck
+  }
+  bankStatusOnly = statusOnly
   bankStatusCheck = inspectOpenBankPages(statusOnly).finally(() => { bankStatusCheck = null })
   return bankStatusCheck
 }
 
 async function inspectOpenBankPages(statusOnly) {
   // 登录状态与采集频率无关；每次从现有页面取证，避免重播旧的“已连接”。
-  if (bootstrapRunning || backgroundRunning) return
+  if (!statusOnly && (bootstrapRunning || backgroundRunning)) return
   const tabs = await chrome.tabs.query({ url: ['https://www.hsbc.com.hk/zh-hk/online/*', `${TARGET_ORIGIN}/stb/zh-hk/*`] })
-  const { ownedTabs = {} } = await chrome.storage.session.get(['ownedTabs'])
+  const { ownedTabs = {}, bankLoggedIn = false } = await chrome.storage.session.get(['ownedTabs', 'bankLoggedIn'])
   let dashboard = null, expired = false
   for (const tab of tabs) {
     if (!Number.isInteger(tab.id) || !tab.url || Object.values(ownedTabs).includes(tab.id)) continue
@@ -624,8 +668,9 @@ async function inspectOpenBankPages(statusOnly) {
   }
   if (dashboard) {
     if (!statusOnly && dashboard.tradingLink) await bootstrapFromDashboard(dashboard.sender)
-    else await reportStatus({ status: 'connected', page: 'other', diagnostic: 'dashboard_authenticated' })
-  } else if (statusOnly) {
+    else await reportStatus({ status: 'connected', page: 'other',
+      diagnostic: bootstrapRunning ? 'trading_platform_initializing' : bankLoggedIn ? 'dashboard_trading_ready' : 'dashboard_authenticated' })
+  } else if (statusOnly && !(bootstrapRunning || backgroundRunning)) {
     await reportStatus(expired
       ? { status: 'expired', page: 'login', diagnostic: 'session_expired' }
       : { status: 'unknown', page: 'unknown', diagnostic: 'no_authenticated_bank_tab' })

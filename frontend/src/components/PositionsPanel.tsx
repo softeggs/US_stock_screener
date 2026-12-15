@@ -25,6 +25,9 @@ interface ModalProps {
 
 async function requireHsbcConnection() {
   const status = await api<HsbcStatus>('/hsbc/status', 'GET', undefined, AbortSignal.timeout(5000))
+  if (status.extension_online === false) throw new Error('汇丰扩展未连接，请打开 Chrome 并确认扩展已启用。')
+  if (status.diagnostic === 'trading_platform_initializing') throw new Error('股票交易平台正在准备，请稍后重新检查。')
+  if (status.diagnostic === 'dashboard_authenticated') throw new Error('网银已登录，请在 Chrome 打开股票交易平台后重新检查。')
   if (status.status !== 'connected' || status.stale) throw new Error('汇丰未连接，请在 Chrome 手动登录或重新登录。')
 }
 
@@ -84,7 +87,7 @@ function TradePreviewModal({ position, close, openBank }: { position: Position; 
     try {
       setStatus('正在检查汇丰连接…')
       try { await requireHsbcConnection() }
-      catch { setConnectionBlocked(true); throw new Error('汇丰连接未通过，请在 Chrome 手动登录或重新登录后再试。') }
+      catch (error) { setConnectionBlocked(true); throw error }
       const result = await api<{ id: string }>('/hsbc/trade-preview', 'POST', { symbol: position.symbol, side, price, quantity: Number(quantity), expiry: expiry || null, auto_confirm: autoConfirm })
       setStatus('请求已创建，等待扩展打开汇丰预览…')
       setRequestId(result.id)
@@ -336,6 +339,7 @@ function EstimateHint({ notes }: { notes: string[] }) {
 export default memo(function PositionsPanel({ positions, quotes, selected, select, onChange, onRefresh, notify, openBank }: PanelProps) {
   const [tradePosition, setTradePosition] = useState<Position | null>(null)
   const [blockedTrade, setBlockedTrade] = useState<Position | null>(null)
+  const [blockedMessage, setBlockedMessage] = useState('')
   const [checkingBank, setCheckingBank] = useState(false)
   const [modalOpen, setModalOpen] = useState(false)
   const [editing, setEditing] = useState<Position | null>(null)
@@ -412,7 +416,8 @@ export default memo(function PositionsPanel({ positions, quotes, selected, selec
       await requireHsbcConnection()
       setBlockedTrade(null)
       setTradePosition(position)
-    } catch {
+    } catch (error) {
+      setBlockedMessage(errorText(error))
       setBlockedTrade(position)
     } finally { setCheckingBank(false) }
   }
@@ -437,7 +442,7 @@ export default memo(function PositionsPanel({ positions, quotes, selected, selec
       <div className="hsbc-sync-time-row"><HsbcSyncTime kind="positions" /></div>
       {blockedTrade && <div className="positions-login">
         <div className="positions-section-title">
-          <p role="alert">汇丰未连接，请登录或重登</p>
+          <p role="alert">{blockedMessage}</p>
           <button type="button" className="icon" aria-label="关闭连接提示" onClick={() => setBlockedTrade(null)}><X size={14} /></button>
         </div>
         <div className="flex flex-wrap gap-2">

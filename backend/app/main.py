@@ -1,8 +1,10 @@
 import asyncio
+import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
+from time import monotonic
 from typing import Any, Callable
 
 from fastapi import FastAPI, Header, HTTPException, Response, WebSocket, WebSocketDisconnect
@@ -45,6 +47,7 @@ def create_app(
     subscribers: set[asyncio.Queue[str]] = set()
     hsbc_subscribers: set[asyncio.Queue[str]] = set()
     hsbc_work_subscribers: set[asyncio.Queue[str]] = set()
+    hsbc_work_seen: dict[asyncio.Queue[str], float] = {}
     active = asyncio.Event()
     active_view = ActiveViewState()
     screener_service = ScreenerService(settings, storage, market, lambda: active_view, hsbc_status)
@@ -100,17 +103,37 @@ def create_app(
     def health() -> dict[str, str]:
         return {'status': 'ok'}
 
+    def hsbc_status_snapshot() -> dict[str, Any]:
+        now = monotonic()
+        return {**hsbc_status.get_status().model_dump(mode='json'),
+                'extension_online': any(now - seen <= 55 for seen in hsbc_work_seen.values())}
+
+    def publish_hsbc_status() -> None:
+        message = json.dumps(hsbc_status_snapshot(), ensure_ascii=False)
+        for queue in hsbc_subscribers.copy():
+            if queue.full():
+                queue.get_nowait()
+            queue.put_nowait(message)
+
+    def wake_hsbc_extension() -> None:
+        # 沿用旧版唤醒消息，订单和手动检查仍由各自的接口单次领取。
+        for queue in hsbc_work_subscribers.copy():
+            if queue.empty():
+                queue.put_nowait('trade-preview')
+
     @app.get('/api/hsbc/status')
-    def get_hsbc_status() -> dict[str, Any]:
-        return hsbc_status.get_status().model_dump(mode='json')
+    async def get_hsbc_status() -> dict[str, Any]:
+        return hsbc_status_snapshot()
 
     @app.post('/api/hsbc/refresh/{kind}')
-    def create_hsbc_refresh(kind: str, origin: str | None = Header(default=None)) -> dict[str, Any]:
+    async def create_hsbc_refresh(kind: str, origin: str | None = Header(default=None)) -> dict[str, Any]:
         if origin not in ORIGINS:
             raise HTTPException(403, '不允许的请求来源')
         if kind not in ('positions', 'orders'):
             raise HTTPException(422, '无效检查类型')
-        return refresh_requests.create(kind)
+        result = refresh_requests.create(kind)
+        wake_hsbc_extension()
+        return result
 
     @app.post('/api/hsbc/refresh-claim')
     def claim_hsbc_refresh(origin: str | None = Header(default=None)) -> dict[str, Any] | None:
@@ -144,14 +167,15 @@ def create_app(
             raise HTTPException(status_code=400, detail='只能为已持仓股票创建预览')
         if draft.side == 'SELL' and draft.quantity > position.available_shares:
             raise HTTPException(status_code=400, detail='卖出数量超过本地可交易数量，请先同步持仓')
-        if hsbc_status.get_status().status != 'connected':
+        bank = hsbc_status.get_status()
+        if bank.status != 'connected':
             raise HTTPException(status_code=409, detail='汇丰未连接，请在 Chrome 手动登录或重新登录后再试')
+        if bank.diagnostic in ('dashboard_authenticated', 'trading_platform_initializing'):
+            raise HTTPException(status_code=409, detail='股票交易平台尚未就绪，请在 Chrome 打开股票交易页面后再试')
         try:
             result = trade_previews.create(draft)
             # 推送只包含唤醒信号，订单内容仍须通过受控接口单次领取。
-            for queue in hsbc_work_subscribers.copy():
-                if queue.empty():
-                    queue.put_nowait('trade-preview')
+            wake_hsbc_extension()
             return result
         except ValueError as error:
             raise HTTPException(status_code=409, detail=str(error)) from error
@@ -190,11 +214,7 @@ def create_app(
         if allowed_extension_origin is None or origin != allowed_extension_origin:
             raise HTTPException(status_code=403, detail='不允许的状态上报来源')
         result = hsbc_status.report(payload)
-        message = result.model_dump_json()
-        for queue in hsbc_subscribers.copy():
-            if queue.full():
-                queue.get_nowait()
-            queue.put_nowait(message)
+        publish_hsbc_status()
         return result.model_dump(mode='json')
 
     @app.get('/api/view-state')
@@ -460,6 +480,8 @@ def create_app(
         await socket.accept()
         queue: asyncio.Queue[str] = asyncio.Queue(maxsize=1)
         hsbc_work_subscribers.add(queue)
+        hsbc_work_seen[queue] = monotonic()
+        publish_hsbc_status()
         queue.put_nowait('trade-preview')
 
         async def send() -> None:
@@ -467,8 +489,16 @@ def create_app(
                 await socket.send_text(await queue.get())
 
         async def listen() -> None:
-            while (await socket.receive())['type'] != 'websocket.disconnect':
-                pass
+            while True:
+                event = await socket.receive()
+                if event['type'] == 'websocket.disconnect':
+                    return
+                if event.get('text') == 'ping':
+                    was_online = hsbc_status_snapshot()['extension_online']
+                    hsbc_work_seen[queue] = monotonic()
+                    if not was_online:
+                        publish_hsbc_status()
+                    await socket.send_text('pong')
 
         tasks = {asyncio.create_task(send()), asyncio.create_task(listen())}
         try:
@@ -478,10 +508,15 @@ def create_app(
         except (WebSocketDisconnect, OSError):
             pass
         finally:
+            hsbc_work_subscribers.discard(queue)
+            hsbc_work_seen.pop(queue, None)
+            if not hsbc_status_snapshot()['extension_online']:
+                # 新连接必须重新证明银行状态，旧会话不能继续放行。
+                hsbc_status.invalidate()
+            publish_hsbc_status()
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
-            hsbc_work_subscribers.discard(queue)
 
     @app.websocket('/ws/hsbc-status')
     async def hsbc_status_socket(socket: WebSocket) -> None:
@@ -491,7 +526,7 @@ def create_app(
         await socket.accept()
         queue: asyncio.Queue[str] = asyncio.Queue(maxsize=1)
         hsbc_subscribers.add(queue)
-        queue.put_nowait(hsbc_status.get_status().model_dump_json())
+        queue.put_nowait(json.dumps(hsbc_status_snapshot(), ensure_ascii=False))
 
         async def send() -> None:
             while True:
@@ -509,10 +544,10 @@ def create_app(
         except (WebSocketDisconnect, OSError):
             pass
         finally:
+            hsbc_subscribers.discard(queue)
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
-            hsbc_subscribers.discard(queue)
 
     @app.websocket('/ws/quotes')
     async def quote_socket(socket: WebSocket) -> None:
