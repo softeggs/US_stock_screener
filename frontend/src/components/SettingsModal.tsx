@@ -2,13 +2,41 @@ import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Settings2, X } from 'lucide-react'
 import { api, errorText, type ProxyResult, type Settings } from '../api'
 
+interface RelayStatus {
+  state: 'disabled' | 'configuration-error' | 'enabled'
+  origin: 'https://42.194.144.122' | 'https://notify.lasi.club'
+  outbox: Record<string, number>
+}
+const relayLabels = {
+  disabled: '未配置',
+  'configuration-error': '配置或本机凭据有误',
+  enabled: '已启用',
+}
+
 export default function SettingsModal({ settings, close, save }: { settings: Settings; close: () => void; save: (value: Settings) => Promise<void> }) {
   const [draft, setDraft] = useState(settings)
   const [result, setResult] = useState<ProxyResult>()
   const [testing, setTesting] = useState(false), [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+  const [relay, setRelay] = useState<RelayStatus | null>()
+  const [relayTesting, setRelayTesting] = useState(false)
+  const [relayMessage, setRelayMessage] = useState('')
   const dialog = useRef<HTMLDialogElement>(null)
   useEffect(() => { dialog.current?.showModal() }, [])
+  useEffect(() => {
+    const controller = new AbortController()
+    let pending = false
+    async function refreshRelay() {
+      if (pending) return
+      pending = true
+      try { setRelay(await api<RelayStatus>('/relay/status', 'GET', undefined, controller.signal)) }
+      catch { if (!controller.signal.aborted) setRelay(null) }
+      finally { pending = false }
+    }
+    void refreshRelay()
+    const poll = window.setInterval(() => void refreshRelay(), 5000)
+    return () => { controller.abort(); window.clearInterval(poll) }
+  }, [])
   const patch = <K extends keyof Settings,>(key: K, value: Settings[K]) => setDraft(current => ({ ...current, [key]: value }))
   const setProxy = (value: string) => { patch('proxy_url', value); setResult(undefined) }
   async function test() {
@@ -16,6 +44,16 @@ export default function SettingsModal({ settings, close, save }: { settings: Set
     try { setResult(await api<ProxyResult>('/settings/test-proxy', 'POST', { proxy_url: draft.proxy_url })) }
     catch (e) { setError(errorText(e)) }
     finally { setTesting(false) }
+  }
+  async function testRelay() {
+    setRelayTesting(true)
+    setRelayMessage('')
+    try {
+      const { accepted, total } = await api<{ accepted: number; total: number }>('/relay/test', 'POST')
+      setRelayMessage(accepted ? `推送服务已受理 ${accepted}/${total} 台设备，请查看设备通知。`
+        : `推送服务未受理（0/${total} 台），请在通知平台检查设备订阅。`)
+    } catch (error) { setRelayMessage(errorText(error)) }
+    finally { setRelayTesting(false) }
   }
   async function submit(event: FormEvent) {
     event.preventDefault(); setSaving(true); setError('')
@@ -59,6 +97,16 @@ export default function SettingsModal({ settings, close, save }: { settings: Set
           <p className="muted">每月首 HKD 250,000（约 USD 32,000）免经纪佣金，超额部分按常规最低佣金参考估算。</p>
         </div>
       </fieldset>
+      <div className="space-y-1 border-t border-white/10 pt-3">
+        <h3 className="text-sm font-medium">Ras 价格预警转发</h3>
+        <p className="muted">{relay === undefined ? '正在读取状态…' : relay === null ? '状态暂时不可用' : relayLabels[relay.state]}</p>
+        {relay && relay.state !== 'disabled' && <p className="muted">待发送 {relay.outbox.queued ?? 0} · 中转已接收 {relay.outbox.accepted ?? 0} · 失败 {relay.outbox.failed ?? 0}</p>}
+        <div><button type="button" className="button" disabled={relayTesting || relay?.state !== 'enabled'} onClick={() => void testRelay()}>
+          {relayTesting ? '正在发送…' : '发送测试通知'}
+        </button></div>
+        {relayMessage && <p role="status" className="muted">{relayMessage}</p>}
+        <a href={(relay?.origin === "https://notify.lasi.club" ? relay.origin : "https://42.194.144.122") + "/admin"} target="_blank" rel="noreferrer" className="text-xs underline">打开通知平台管理台</a>
+      </div>
       {error && <p role="alert" className="text-sm text-amber-300">{error}</p>}
       <div className="flex justify-end gap-2"><button type="button" onClick={close} className="button" disabled={saving}>取消</button><button className="primary" disabled={saving || testing}>{saving ? '保存中…' : '保存设置'}</button></div>
     </form>

@@ -1,11 +1,14 @@
 import asyncio
 import json
+import logging
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from time import monotonic
 from typing import Any, Callable
+
+import httpx
 
 from fastapi import FastAPI, Header, HTTPException, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -20,9 +23,10 @@ from .hsbc_trade_preview import TradePreviewDraft, TradePreviewQueue
 from .hsbc_profit import ExecutionDetail
 from .hsbc_refresh import HsbcRefreshQueue
 from .market_data import MarketData, test_proxy
+from .ras_relay import ORIGIN, RelayPublisher, RelayTargets, credential
 from .mcp_server import ScreenerService, create_mcp_server
 from .schemas import (
-    ActiveViewState, AlertCreate, AlertItem, AppSettings, CandleSeries, CrossPredictionResult, CrossPredictorConfig,
+    ActiveViewState, AlertCreate, AlertEvent, AlertItem, AppSettings, CandleSeries, CrossPredictionResult, CrossPredictorConfig,
     CrossPredictRequest, Interval, PositionItem, PositionParseRequest, PositionParseResponse, PositionSyncRequest,
     PositionSyncResponse, PositionUpsert, ProxyTestRequest, ProxyTestResult,
     QuoteData, QuoteUpdate, Symbol, TradePlanCreate, TradePlanItem, WatchlistItem,
@@ -53,19 +57,32 @@ def create_app(
     screener_service = ScreenerService(settings, storage, market, lambda: active_view, hsbc_status)
     mcp_server = create_mcp_server(screener_service)
     mcp_http_app = mcp_server.streamable_http_app()
+    relay: RelayPublisher | None = None
+    relay_status = 'disabled'
+
+    async def alert_candles(event: AlertEvent, interval: Interval) -> CandleSeries:
+        return await market.candles(event.quote.symbol, interval, settings.load())
+
     async def publish() -> None:
         while True:
-            await active.wait()
+            if relay is None:
+                await active.wait()
             config = settings.load()
+            if not subscribers and config.data_source == 'mock':
+                await asyncio.sleep(config.refresh_interval_sec)
+                continue
             try:
-                watched = [item.symbol for item in storage.watchlist()]
-                held = [item.symbol for item in storage.positions()]
+                watched = [item.symbol for item in storage.watchlist()] if subscribers else []
+                held = [item.symbol for item in storage.positions()] if subscribers else []
                 broadcast_symbols = list(dict.fromkeys([*watched, *held]))
                 # 预警与持仓可独立于自选，集中拉取一次快照，确保所有监控标的都有实时报价。
                 symbols = list(dict.fromkeys([*broadcast_symbols, *(a.symbol for a in storage.alerts() if not a.triggered)]))
-                snapshots = {quote.symbol: quote for quote in await market.quotes(symbols, config)}
+                snapshots = {quote.symbol: quote for quote in await market.quotes(symbols, config)} if symbols else {}
+                events = storage.trigger(
+                    snapshots, allow_mock=bool(subscribers) and config.data_source == 'mock',
+                    relay_route=relay.route if relay else None,
+                ) if snapshots and (subscribers or relay) else []
                 if subscribers:
-                    events = storage.trigger(snapshots, allow_mock=config.data_source == 'mock')
                     message = QuoteUpdate(quotes=[snapshots[s] for s in broadcast_symbols if s in snapshots], alerts=events).model_dump_json()
                     for queue in subscribers.copy():
                         if queue.full():
@@ -77,20 +94,31 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-        nonlocal active_view
+        nonlocal active_view, relay, relay_status
         storage.initialize()
+        relay_config = data_dir / 'ras-relay.json'
+        if relay_config.is_file():
+            try:
+                targets = RelayTargets.model_validate_json(relay_config.read_text(encoding='utf-8'))
+                relay = RelayPublisher(targets, credential(), storage, alert_candles, settings.load)
+                relay_status = 'enabled'
+            except Exception as error:
+                relay_status = 'configuration-error'
+                logging.getLogger(__name__).warning('Ras 通知未启用（%s）', type(error).__name__)
         watched = storage.watchlist()
         if watched and active_view.updated_at is None:
             active_view = ActiveViewState(symbol=watched[0].symbol, interval=active_view.interval, indicators=active_view.indicators)
         publisher = asyncio.create_task(publish())
+        forwarder = asyncio.create_task(relay.run()) if relay else None
         try:
             async with mcp_server.session_manager.run():
                 yield
         finally:
-            publisher.cancel()
+            tasks = [publisher, forwarder] if forwarder else [publisher]
+            for task in tasks:
+                task.cancel()
             try:
-                with suppress(asyncio.CancelledError):
-                    await publisher
+                await asyncio.gather(*tasks, return_exceptions=True)
             finally:
                 await market.aclose()
 
@@ -102,6 +130,26 @@ def create_app(
     @app.get('/api/health')
     def health() -> dict[str, str]:
         return {'status': 'ok'}
+
+    @app.get('/api/relay/status')
+    def get_relay_status() -> dict[str, Any]:
+        return {'state': relay_status, 'origin': relay.origin if relay else ORIGIN, 'outbox': storage.relay_counts()}
+
+    @app.post('/api/relay/test')
+    async def test_relay(origin: str | None = Header(default=None)) -> dict[str, int]:
+        if origin not in ORIGINS:
+            raise HTTPException(403, '不允许的请求来源')
+        if relay is None:
+            raise HTTPException(409, '公网通知未启用，请配置通知组和本机发件凭据后重启看盘工具')
+        try:
+            accepted, total = await relay.test_push()
+        except httpx.HTTPStatusError as error:
+            code = error.response.status_code
+            message = '测试请求过于频繁，请稍后重试' if code == 429 else f'公网通知平台拒绝测试（HTTP {code}）'
+            raise HTTPException(429 if code == 429 else 502, message) from error
+        except (httpx.RequestError, ValueError, KeyError) as error:
+            raise HTTPException(502, '无法确认公网平台是否接收，请先检查设备再重试') from error
+        return {'accepted': accepted, 'total': total}
 
     def hsbc_status_snapshot() -> dict[str, Any]:
         now = monotonic()

@@ -1,6 +1,8 @@
 import json
 import sqlite3
+from time import time
 from typing import Any
+from uuid import uuid4
 from datetime import UTC, datetime
 from contextlib import contextmanager
 from pathlib import Path
@@ -67,6 +69,13 @@ class Storage:
                     currency TEXT NOT NULL, first_seen_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS relay_outbox (
+                    id TEXT PRIMARY KEY, event TEXT NOT NULL, route TEXT NOT NULL,
+                    payload TEXT, created INTEGER NOT NULL, next_at INTEGER NOT NULL,
+                    attempts INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT 'queued',
+                    message TEXT
+                );
+                CREATE INDEX IF NOT EXISTS relay_due ON relay_outbox(state, next_at);
                 CREATE TABLE IF NOT EXISTS hsbc_sync_times (
                     kind TEXT PRIMARY KEY, synced_at TEXT NOT NULL
                 );
@@ -111,7 +120,8 @@ class Storage:
         with self.connect() as db:
             return db.execute('DELETE FROM alerts WHERE id = ?', (alert_id,)).rowcount > 0
 
-    def trigger(self, quotes: dict[str, QuoteData], allow_mock: bool) -> list[AlertEvent]:
+    def trigger(self, quotes: dict[str, QuoteData], allow_mock: bool,
+                relay_route: dict[str, Any] | None = None) -> list[AlertEvent]:
         events: list[AlertEvent] = []
         with self.connect() as db:
             for row in db.execute('SELECT * FROM alerts WHERE triggered = 0').fetchall():
@@ -123,8 +133,41 @@ class Storage:
                 if hit:
                     updated = db.execute('UPDATE alerts SET triggered = 1 WHERE id = ? AND triggered = 0 RETURNING *', (row['id'],)).fetchone()
                     if updated:
-                        events.append(AlertEvent(alert=AlertItem(**dict(updated)), quote=quote))
+                        event = AlertEvent(alert=AlertItem(**dict(updated)), quote=quote)
+                        events.append(event)
+                        # 将触发标记与待发通知一起提交，进程重启不会丢失已触发事件。
+                        if relay_route is not None and quote.source != 'mock':
+                            stamp = int(time())
+                            db.execute('INSERT INTO relay_outbox(id,event,route,created,next_at) VALUES (?,?,?,?,?)',
+                                       (f'alert-{uuid4()}', event.model_dump_json(), json.dumps(relay_route), stamp, stamp))
         return events
+
+    def relay_due(self, now: int) -> list[dict[str, Any]]:
+        with self.connect() as db:
+            return [dict(row) for row in db.execute(
+                "SELECT * FROM relay_outbox WHERE state='queued' AND next_at<=? ORDER BY next_at,id LIMIT 10", (now,)
+            )]
+
+    def freeze_relay_payload(self, request_id: str, payload: str) -> str:
+        with self.connect() as db:
+            row = db.execute('UPDATE relay_outbox SET payload=coalesce(payload,?) WHERE id=? RETURNING payload',
+                             (payload, request_id)).fetchone()
+            return str(row['payload'])
+
+    def finish_relay(self, request_id: str, state: str, message: str, next_at: int = 0) -> None:
+        with self.connect() as db:
+            # 已送达或已放弃的队列项只保留状态，减少图表与正文副本占用。
+            db.execute('''UPDATE relay_outbox SET state=?,message=?,next_at=?,attempts=attempts+1,
+                          payload=CASE WHEN ?='queued' THEN payload ELSE NULL END,
+                          event=CASE WHEN ?='queued' THEN event ELSE '' END WHERE id=? AND state='queued' ''',
+                       (state, message, next_at, state, state, request_id))
+            db.execute("DELETE FROM relay_outbox WHERE state!='queued' AND created<?", (int(time()) - 30 * 86400,))
+
+    def relay_counts(self) -> dict[str, int]:
+        with self.connect() as db:
+            return {str(row['state']): int(row['total']) for row in db.execute(
+                'SELECT state,count(*) AS total FROM relay_outbox GROUP BY state'
+            )}
 
     def plans(self) -> list[TradePlanItem]:
         with self.connect() as db:
