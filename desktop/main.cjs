@@ -9,7 +9,9 @@ const { openHsbcInChrome } = require('./chrome.cjs')
 const root = path.resolve(__dirname, '..')
 const backend = path.join(root, 'backend')
 const frontend = path.join(root, 'frontend')
-const python = path.join(backend, '.venv', 'Scripts', 'python.exe')
+const python = process.platform === 'win32'
+  ? path.join(backend, '.venv', 'Scripts', 'python.exe')
+  : path.join(backend, '.venv', 'bin', 'python')
 const vite = path.join(frontend, 'node_modules', 'vite', 'bin', 'vite.js')
 // 与前端共用图标文件，避免窗口和托盘使用不同版本。
 const icon = path.join(frontend, 'public', 'app-logo.png')
@@ -87,6 +89,7 @@ ipcMain.handle('open-hsbc', async event => {
 if (!app.requestSingleInstanceLock()) app.quit()
 else {
   app.on('second-instance', () => { if (mainWindow) { mainWindow.show(); mainWindow.focus() } })
+  app.on('activate', () => { if (mainWindow && !quitting) { mainWindow.show(); mainWindow.focus() } })
   app.on('before-quit', event => {
     if (quitting) return
     event.preventDefault()

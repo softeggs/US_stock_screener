@@ -25,10 +25,19 @@ async function findChrome({ readRegistry = registryChrome, fileExists = existsSy
   throw new Error('未找到 Google Chrome，请先安装 Chrome。')
 }
 
-async function openHsbcInChrome({ find = findChrome, launch = spawn } = {}) {
-  const executable = await find()
+async function openHsbcInChrome({ find = findChrome, launch = spawn, platform = process.platform } = {}) {
+  const url = 'https://www.hsbc.com.hk/zh-hk/online/dashboard/'
+  const executable = platform === 'darwin' ? '/usr/bin/open' : await find()
+  const args = platform === 'darwin' ? ['-a', 'Google Chrome', url] : [url]
   // 使用常规 Chrome 配置，让用户继续使用其浏览器资料及已安装的扩展。
-  const child = launch(executable, ['https://www.hsbc.com.hk/zh-hk/online/dashboard/'], { detached: true, stdio: 'ignore', windowsHide: true })
+  const child = launch(executable, args, { detached: true, stdio: 'ignore', windowsHide: true })
+  if (platform === 'darwin') {
+    await new Promise((resolve, reject) => {
+      child.once('error', reject)
+      child.once('exit', code => code === 0 ? resolve() : reject(new Error('未能在 Google Chrome 中打开汇丰')))
+    })
+    return
+  }
   await new Promise((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject) })
   child.unref()
 }
