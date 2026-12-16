@@ -108,6 +108,7 @@ class AlertCreate(BaseModel):
     condition: Literal['above', 'below']
     target_price: PositivePrice
     note: str = Field(default='', max_length=500)
+    ask_feedback: bool = False
 
 
 class AlertItem(AlertCreate):

@@ -3,6 +3,7 @@ import { AudioLines, BellRing, ExternalLink, Moon, Settings2, Sun, WandSparkles,
 import { api, errorText, fmt, sourceNames, type AlertDraft, type AlertEvent, type AlertItem, type CandleSeries, type CrossPrediction, type Interval, type Plan, type Position, type Quote, type QuoteUpdate, type Settings, type WatchlistItem, type HsbcStatus } from './api'
 import { AlertsPanel, Snapshot, SourceBadge, Watchlist } from './components/MarketPanels'
 import SettingsModal from './components/SettingsModal'
+import ConfirmationDialog from './components/ConfirmationDialog'
 import StockChart from './components/StockChart'
 import TradingWorkspace, { openHsbc } from './components/TradingWorkspace'
 import HsbcConnectionStatus from './components/HsbcConnectionStatus'
@@ -17,6 +18,7 @@ const encoded = encodeURIComponent
 
 export default function App() {
   const desktop = Boolean(window.screenerDesktop)
+  const [showConfirmation, setShowConfirmation] = useState(false)
   const [desktopTheme, setDesktopTheme] = useState<'dark' | 'light'>(() => {
     try { return localStorage.getItem('screener_desktop_theme') === 'light' ? 'light' : 'dark' } catch { return 'dark' }
   })
@@ -311,6 +313,7 @@ export default function App() {
         <button className="button" disabled={!loaded || switching} onClick={() => void toggleColors()}>{settings.color_scheme === 'us' ? '美股 · 绿涨红跌' : 'A 股 · 红涨绿跌'}</button>
         <button className="hsbc" title={desktop ? "在 Chrome 打开汇丰网银" : "右半屏打开汇丰网银"} onClick={() => openHsbc(notify)}><ExternalLink size={14} /> 汇丰网银</button>
         <button className="button" disabled={!loaded || switching} onClick={() => setShowSettings(true)}><Settings2 size={15} /> 设置</button>
+        <button className="button" disabled={!loaded || switching} onClick={() => setShowConfirmation(true)}>通知确认</button>
         <a className="button" href="?motion#spotlight" aria-label="动效演示" title="动效演示"><WandSparkles size={15} /></a>
       </div>
     </header>
@@ -336,6 +339,7 @@ export default function App() {
         <TradingWorkspace symbol={selected} quotes={quotes} positions={positions} selectSymbol={setSelected} onPositionsChange={handlePositionsChange} onRefreshPositions={refreshPositions} plans={plans} notify={notify} remove={removePlan} />
       </main>}
     {showSettings && <SettingsModal settings={settings} close={closeSettings} save={saveSettings} />}
+    {showConfirmation && <ConfirmationDialog close={() => setShowConfirmation(false)} />}
     {toast && <div role="status" className="apple-toast">{toast}</div>}
   </div>
 }

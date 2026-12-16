@@ -30,7 +30,7 @@ export interface Quote {
 export interface Candle { time: number; open: number; high: number; low: number; close: number; volume: number | null }
 export interface CandleSeries { symbol: string; interval: Interval; source: Source; candles: Candle[] }
 export interface WatchlistItem { symbol: string }
-export interface AlertDraft { symbol: string; condition: 'above' | 'below'; target_price: number; note: string }
+export interface AlertDraft { symbol: string; condition: 'above' | 'below'; target_price: number; note: string; ask_feedback?: boolean }
 export interface AlertItem extends AlertDraft { id: number; triggered: boolean; created_at: string }
 export interface AlertEvent { alert: AlertItem; quote: Quote }
 export interface QuoteUpdate { quotes: Quote[]; alerts: AlertEvent[] }

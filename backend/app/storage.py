@@ -42,6 +42,7 @@ class Storage:
                     id INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT NOT NULL,
                     condition TEXT NOT NULL CHECK(condition IN ('above','below')),
                     target_price REAL NOT NULL, note TEXT NOT NULL, triggered INTEGER NOT NULL DEFAULT 0,
+                    ask_feedback INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
                 );
                 CREATE TABLE IF NOT EXISTS trade_plans (
@@ -76,6 +77,15 @@ class Storage:
                     message TEXT
                 );
                 CREATE INDEX IF NOT EXISTS relay_due ON relay_outbox(state, next_at);
+                CREATE TABLE IF NOT EXISTS relay_alert_replies (
+                    request_id TEXT PRIMARY KEY, message_id TEXT NOT NULL, symbol TEXT NOT NULL,
+                    created INTEGER NOT NULL, next_at INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'waiting',
+                    attempts INTEGER NOT NULL DEFAULT 0, payload TEXT
+                );
+                CREATE INDEX IF NOT EXISTS relay_alert_replies_due ON relay_alert_replies(state, next_at);
+                CREATE TABLE IF NOT EXISTS relay_confirmations (
+                    id TEXT PRIMARY KEY, payload TEXT NOT NULL, relay_id TEXT, created INTEGER NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS hsbc_sync_times (
                     kind TEXT PRIMARY KEY, synced_at TEXT NOT NULL
                 );
@@ -84,6 +94,9 @@ class Storage:
                     fee_total TEXT, fees_complete INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL
                 );
             ''')
+            # 旧预警默认保持普通通知，新增的询问行为由用户逐条开启。
+            if 'ask_feedback' not in {row['name'] for row in db.execute('PRAGMA table_info(alerts)')}:
+                db.execute('ALTER TABLE alerts ADD COLUMN ask_feedback INTEGER NOT NULL DEFAULT 0')
             # 用户主动清空自选后不应被下一次启动重新填满。
             if db.execute('PRAGMA user_version').fetchone()[0] == 0:
                 db.executemany('INSERT OR IGNORE INTO watchlist VALUES (?)', [(s,) for s in DEFAULT_SYMBOLS])
@@ -92,6 +105,28 @@ class Storage:
     def watchlist(self) -> list[WatchlistItem]:
         with self.connect() as db:
             return [WatchlistItem(**dict(row)) for row in db.execute('SELECT symbol FROM watchlist ORDER BY rowid')]
+
+    def confirmation(self, request_id: str) -> dict[str, Any] | None:
+        with self.connect() as db:
+            row = db.execute('SELECT * FROM relay_confirmations WHERE id=?', (request_id,)).fetchone()
+            return dict(row) if row else None
+
+    def confirmations(self) -> list[dict[str, Any]]:
+        with self.connect() as db:
+            return [dict(row) for row in db.execute('SELECT * FROM relay_confirmations ORDER BY created DESC, rowid DESC LIMIT 50')]
+
+    def save_confirmation(self, request_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        with self.connect() as db:
+            # 先固定请求内容再尝试发送，超时或重启后可用原编号重试。
+            db.execute('INSERT OR IGNORE INTO relay_confirmations VALUES (?,?,NULL,?)',
+                       (request_id, json.dumps(payload, ensure_ascii=False, sort_keys=True), int(time() * 1000)))
+            db.execute('DELETE FROM relay_confirmations WHERE created<=? AND id<>?',
+                       (int(time() * 1000) - 30 * 86400 * 1000, request_id))
+            return dict(db.execute('SELECT * FROM relay_confirmations WHERE id=?', (request_id,)).fetchone())
+
+    def mark_confirmation(self, request_id: str, relay_id: str) -> None:
+        with self.connect() as db:
+            db.execute('UPDATE relay_confirmations SET relay_id=? WHERE id=?', (relay_id, request_id))
 
     def add_symbol(self, item: WatchlistItem) -> WatchlistItem:
         with self.connect() as db:
@@ -108,7 +143,9 @@ class Storage:
 
     def add_alert(self, alert: AlertCreate) -> AlertItem:
         with self.connect() as db:
-            row = db.execute('INSERT INTO alerts(symbol, condition, target_price, note) VALUES (:symbol, :condition, :target_price, :note) RETURNING *', alert.model_dump()).fetchone()
+            row = db.execute('''INSERT INTO alerts(symbol, condition, target_price, note, ask_feedback)
+                             VALUES (:symbol, :condition, :target_price, :note, :ask_feedback) RETURNING *''',
+                             alert.model_dump()).fetchone()
             return AlertItem(**dict(row))
 
     def reset_alert(self, alert_id: int) -> AlertItem | None:
@@ -154,14 +191,50 @@ class Storage:
                              (payload, request_id)).fetchone()
             return str(row['payload'])
 
-    def finish_relay(self, request_id: str, state: str, message: str, next_at: int = 0) -> None:
+    def finish_relay(self, request_id: str, state: str, message: str, next_at: int = 0,
+                     feedback_symbol: str | None = None) -> None:
         with self.connect() as db:
             # 已送达或已放弃的队列项只保留状态，减少图表与正文副本占用。
-            db.execute('''UPDATE relay_outbox SET state=?,message=?,next_at=?,attempts=attempts+1,
+            updated = db.execute('''UPDATE relay_outbox SET state=?,message=?,next_at=?,attempts=attempts+1,
                           payload=CASE WHEN ?='queued' THEN payload ELSE NULL END,
                           event=CASE WHEN ?='queued' THEN event ELSE '' END WHERE id=? AND state='queued' ''',
                        (state, message, next_at, state, state, request_id))
+            if updated.rowcount and state == 'accepted' and feedback_symbol:
+                # 与发件结果一起保存，重启后接着查询同一消息。
+                db.execute('''INSERT OR IGNORE INTO relay_alert_replies(request_id,message_id,symbol,created,next_at)
+                              SELECT id,?,?,created,0 FROM relay_outbox WHERE id=?''',
+                           (message, feedback_symbol, request_id))
             db.execute("DELETE FROM relay_outbox WHERE state!='queued' AND created<?", (int(time()) - 30 * 86400,))
+            db.execute("DELETE FROM relay_alert_replies WHERE created<?",
+                       (int(time()) - 30 * 86400,))
+
+    def relay_alert_replies_due(self, now: int) -> list[dict[str, Any]]:
+        with self.connect() as db:
+            return [dict(row) for row in db.execute('''SELECT f.*,o.route FROM relay_alert_replies f
+                JOIN relay_outbox o ON o.id=f.request_id
+                WHERE f.state='waiting' AND f.next_at<=? ORDER BY f.next_at,f.request_id LIMIT 5''', (now,))]
+
+    def freeze_alert_result(self, request_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        with self.connect() as db:
+            row = db.execute('''UPDATE relay_alert_replies SET payload=coalesce(payload,?)
+                                WHERE request_id=? AND state='waiting' RETURNING payload''',
+                             (json.dumps(payload, ensure_ascii=False), request_id)).fetchone()
+            if row is None:
+                raise ValueError('反馈任务已结束')
+            return json.loads(row['payload'])
+
+    def finish_alert_result(self, request_id: str, state: str, next_at: int = 0, attempts: int = 0) -> None:
+        with self.connect() as db:
+            db.execute('''UPDATE relay_alert_replies SET state=?,next_at=?,attempts=?,
+                          payload=CASE WHEN ?='waiting' THEN payload ELSE NULL END
+                          WHERE request_id=? AND state='waiting' ''',
+                       (state, next_at, attempts, state, request_id))
+
+    def relay_alert_reply_counts(self) -> dict[str, int]:
+        with self.connect() as db:
+            return {str(row['state']): int(row['total']) for row in db.execute(
+                'SELECT state,count(*) AS total FROM relay_alert_replies GROUP BY state'
+            )}
 
     def relay_counts(self) -> dict[str, int]:
         with self.connect() as db:

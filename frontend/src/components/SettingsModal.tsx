@@ -6,6 +6,7 @@ interface RelayStatus {
   state: 'disabled' | 'configuration-error' | 'enabled'
   origin: 'https://42.194.144.122' | 'https://notify.lasi.club'
   outbox: Record<string, number>
+  alert_feedback?: Record<string, number>
 }
 const relayLabels = {
   disabled: '未配置',
@@ -101,6 +102,7 @@ export default function SettingsModal({ settings, close, save }: { settings: Set
         <h3 className="text-sm font-medium">Ras 价格预警转发</h3>
         <p className="muted">{relay === undefined ? '正在读取状态…' : relay === null ? '状态暂时不可用' : relayLabels[relay.state]}</p>
         {relay && relay.state !== 'disabled' && <p className="muted">待发送 {relay.outbox.queued ?? 0} · 中转已接收 {relay.outbox.accepted ?? 0} · 失败 {relay.outbox.failed ?? 0}</p>}
+        {relay?.alert_feedback && <p className="muted">预警反馈 · 等待 {relay.alert_feedback.waiting ?? 0} · 已回传 {relay.alert_feedback.sent ?? 0} · 已结束 {relay.alert_feedback.closed ?? 0} · 失败 {relay.alert_feedback.failed ?? 0}</p>}
         <div><button type="button" className="button" disabled={relayTesting || relay?.state !== 'enabled'} onClick={() => void testRelay()}>
           {relayTesting ? '正在发送…' : '发送测试通知'}
         </button></div>

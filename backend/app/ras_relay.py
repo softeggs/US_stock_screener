@@ -14,14 +14,15 @@ import re
 from statistics import pstdev
 import sys
 from time import time
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
 import httpx
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from .cross_predictor import _rsi, _sma
+from .relay_alert_snapshot import render_alert_snapshot
 from .schemas import AlertEvent, AppSettings, CandleSeries, Interval
 
 if TYPE_CHECKING:
@@ -32,6 +33,8 @@ CREDENTIAL_NAME = 'RasNotify/USStockScreener'
 CREDENTIAL_USER = 'publisher'
 log = logging.getLogger(__name__)
 TOKEN_PATTERN = re.compile(r'[A-Za-z0-9_-]{43}')
+ALERT_REPLY_WINDOW = 86400
+ALERT_RESULT_GRACE = 3600
 BEIJING = timezone(timedelta(hours=8), 'BJT')
 CHART_PERIODS: dict[Interval, tuple[int, str]] = {
     '5m': (300, '5 分钟'),
@@ -51,6 +54,29 @@ class RelayTargets(BaseModel):
         if len(targets) > 30 or len(set(targets)) != len(targets):
             raise ValueError('设备编号不能重复且最多 30 台')
         return {'groupId': str(self.group_id), **({'deviceIds': targets} if targets else {})}
+
+
+OptionLabel = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+
+
+class ConfirmationDraft(BaseModel):
+    model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
+    id: UUID
+    previous_id: UUID | None = None
+    question: str = Field(min_length=1, max_length=500)
+    mode: Literal['choice', 'text', 'choice_or_text', 'choice_with_text']
+    options: list[OptionLabel] = Field(default_factory=list, max_length=8)
+    device_ids: list[UUID] = Field(min_length=1, max_length=30)
+    policy: Literal['first', 'per_device'] = 'first'
+    deadline_at: int | None = None
+
+    @model_validator(mode='after')
+    def verify(self) -> 'ConfirmationDraft':
+        if (self.mode == 'text') != (not self.options):
+            raise ValueError('文字模式无需选项，其余模式至少需要一个选项')
+        if len(set(self.device_ids)) != len(self.device_ids) or len(set(self.options)) != len(self.options):
+            raise ValueError('目标设备和选项不能重复')
+        return self
 
 
 def system_keyring() -> Any:
@@ -258,6 +284,16 @@ class RelayPublisher:
         self.candles = candles
         self.chart_settings = chart_settings
 
+    async def feedback_request(self, endpoint: str, payload: dict[str, Any]) -> dict[str, Any]:
+        async with httpx.AsyncClient(timeout=10, follow_redirects=False) as client:
+            response = await client.post(self.origin + '/api/apps/' + endpoint, json=payload,
+                                         headers={'Authorization': f'Bearer {self.token}'})
+            response.raise_for_status()
+            result = response.json()
+            if not isinstance(result, dict):
+                raise ValueError('反馈接口返回格式无效')
+            return result
+
     async def test_push(self) -> tuple[int, int]:
         # 测试沿用当前通知组权限，不创建或触发任何价格预警。
         async with httpx.AsyncClient(timeout=15, follow_redirects=False) as client:
@@ -276,6 +312,13 @@ class RelayPublisher:
             return json.loads(row['payload'])
         event = AlertEvent.model_validate_json(row['event'])
         payload = format_alert(event, row['id'], json.loads(row['route']))
+        if event.alert.ask_feedback:
+            payload['feedback'] = {
+                'taskId': row['id'], 'round': 1, 'mode': 'choice', 'policy': 'first',
+                'question': f'{event.alert.symbol} 价格预警已触发。接下来要查看什么？',
+                'options': [{'id': 'positions', 'label': '查看持仓信息'}, {'id': 'orders', 'label': '查看挂单信息'}],
+                'deadlineAt': (row['created'] + ALERT_REPLY_WINDOW) * 1000,
+            }
         async def chart(interval: Interval) -> tuple[bytes, str] | None:
             try:
                 async with asyncio.timeout(5):
@@ -311,25 +354,31 @@ class RelayPublisher:
 
     async def deliver(self, client: httpx.AsyncClient, row: dict[str, Any]) -> None:
         now = int(time())
-        if row['created'] + 86400 <= now:
+        if row['created'] + ALERT_REPLY_WINDOW <= now:
             self.storage.finish_relay(row['id'], state='failed', message='发送期限已过')
             return
         payload = await self.payload(row)
+        wants_feedback = 'feedback' in payload
+        endpoint = 'feedback-messages' if wants_feedback else 'messages'
         status = 0
         try:
-            response = await client.post(self.origin + '/api/apps/messages', json=payload,
+            response = await client.post(self.origin + '/api/apps/' + endpoint, json=payload,
                                          headers={'Authorization': f'Bearer {self.token}'})
             status = response.status_code
         except httpx.HTTPError:
             pass
         if status in (200, 202):
             try:
-                relay_id = str(UUID(response.json()['id']))
+                result = response.json()
+                relay_id = str(UUID(result['id']))
+                if wants_feedback and result.get('feedback') is not True:
+                    raise ValueError('反馈未登记')
             except (ValueError, KeyError, TypeError):
                 # 服务器可能已收到，使用同一请求再次核对。
                 status = 0
             else:
-                self.storage.finish_relay(row['id'], state='accepted', message=relay_id)
+                symbol = AlertEvent.model_validate_json(row['event']).alert.symbol if wants_feedback else None
+                self.storage.finish_relay(row['id'], state='accepted', message=relay_id, feedback_symbol=symbol)
                 return
         attempts = row['attempts'] + 1
         if (not status or status in (408, 429) or status >= 500) and attempts < 8:
@@ -338,6 +387,88 @@ class RelayPublisher:
         else:
             self.storage.finish_relay(row['id'], state='failed', message=f'HTTP {status}' if status else '连接中断')
 
+    async def alert_result(self, client: httpx.AsyncClient, row: dict[str, Any], route: dict[str, Any]) -> dict[str, Any] | None:
+        response = await client.post(self.origin + '/api/apps/feedback', json={'id': row['message_id']},
+                                     headers={'Authorization': f'Bearer {self.token}'})
+        response.raise_for_status()
+        result = response.json()
+        if not isinstance(result, dict) or (
+            result.get('id'), result.get('taskId'), result.get('round'), result.get('groupId')
+        ) != (row['message_id'], row['request_id'], 1, route['groupId']):
+            raise ValueError('反馈回复与原预警不匹配')
+        if result.get('status') in ('expired', 'unavailable'):
+            self.storage.finish_alert_result(row['request_id'], 'closed')
+            return None
+        if result.get('status') == 'pending':
+            self.storage.finish_alert_result(row['request_id'], 'waiting', next_at=int(time()) + 6)
+            return None
+        replies = result.get('replies')
+        if result.get('status') != 'answered' or not isinstance(replies, list) or len(replies) != 1 or not isinstance(replies[0], dict):
+            raise ValueError('反馈回复数量无效')
+        answer = replies[0]
+        kind = answer.get('optionId')
+        if kind not in ('positions', 'orders'):
+            raise ValueError('反馈回复选项无效')
+        try:
+            device = str(UUID(answer.get('deviceId', '')))
+        except (ValueError, AttributeError, TypeError) as error:
+            raise ValueError('反馈回复设备无效') from error
+        # 仅回传给实际作答且仍在本机发件设置允许范围内的设备。
+        if route.get('deviceIds') and device not in route['deviceIds']:
+            raise ValueError('反馈回复设备与原预警不匹配')
+        self.check_result_target(route['groupId'], [device])
+        symbol = row['symbol']
+        png = await asyncio.to_thread(render_alert_snapshot, self.storage, symbol, kind, datetime.now(UTC))
+        result_payload = {
+            'requestId': f"{row['request_id']}-result",
+            'groupId': route['groupId'],
+            'deviceIds': [device],
+            'title': f'{symbol} {"持仓信息" if kind == "positions" else "挂单信息"}',
+            'body': '打开通知查看本机记录的快照。数据更新时间见附件。',
+            'image': {'type': 'image/png', 'base64': base64.b64encode(png).decode('ascii')},
+        }
+        return self.storage.freeze_alert_result(row['request_id'], result_payload)
+
+    def check_result_target(self, group: str, devices: list[str]) -> None:
+        if group != self.route['groupId'] or (
+            self.route.get('deviceIds') and not set(devices).issubset(self.route['deviceIds'])
+        ):
+            raise ValueError('反馈回复目标与当前通知配置不一致')
+
+    async def follow_alert_reply(self, client: httpx.AsyncClient, row: dict[str, Any]) -> None:
+        request_id, now = row['request_id'], int(time())
+        if row['created'] + ALERT_REPLY_WINDOW + ALERT_RESULT_GRACE <= now:
+            self.storage.finish_alert_result(request_id, 'closed')
+            return
+        try:
+            route = json.loads(row['route'])
+            if route['groupId'] != self.route['groupId']:
+                raise ValueError('反馈通知组已更改')
+            payload = json.loads(row['payload']) if row['payload'] else await self.alert_result(client, row, route)
+            if payload is None:
+                return
+            self.check_result_target(payload['groupId'], payload['deviceIds'])
+            response = await client.post(self.origin + '/api/apps/messages', json=payload,
+                                         headers={'Authorization': f'Bearer {self.token}'})
+            response.raise_for_status()
+            try:
+                UUID(response.json()['id'])
+            except (KeyError, ValueError, TypeError, AttributeError) as error:
+                # 接收结果不明时用已固定的同一快照和编号重试。
+                raise httpx.ReadError('回传通知状态不明') from error
+        except (httpx.HTTPError, OSError) as error:
+            status = error.response.status_code if isinstance(error, httpx.HTTPStatusError) else 0
+            attempts = row['attempts'] + 1
+            if attempts < 8 and (not status or status in (408, 429) or status >= 500):
+                self.storage.finish_alert_result(request_id, 'waiting', now + 10 * 2 ** (attempts - 1), attempts)
+            else:
+                self.storage.finish_alert_result(request_id, 'failed')
+            return
+        except (KeyError, TypeError, ValueError):
+            self.storage.finish_alert_result(request_id, 'failed')
+            return
+        self.storage.finish_alert_result(request_id, 'sent')
+
     async def run(self) -> None:
         async with httpx.AsyncClient(timeout=10, follow_redirects=False) as client:
             while True:
@@ -345,6 +476,8 @@ class RelayPublisher:
                     batch = self.storage.relay_due(int(time()))
                     for row in batch:
                         await self.deliver(client, row)
+                    for row in self.storage.relay_alert_replies_due(int(time())):
+                        await self.follow_alert_reply(client, row)
                 except Exception as error:
                     log.warning('Ras 预警发送队列暂不可用（%s）', type(error).__name__)
                 await asyncio.sleep(2)

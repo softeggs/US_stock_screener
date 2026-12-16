@@ -142,23 +142,31 @@ export const AlertsPanel = memo(function AlertsPanel({ symbol, alerts, add, rese
 }) {
   const [condition, setCondition] = useState<AlertDraft['condition']>('above')
   const [target, setTarget] = useState(''), [note, setNote] = useState(''), [busy, setBusy] = useState(false)
+  const [askFeedback, setAskFeedback] = useState(false)
   return <section className="panel">
     <div className="panel-title"><Bell size={16} /> 价格预警 <span className="ml-auto font-mono text-xs text-sky-300">{symbol}</span></div>
     <form className="flex flex-wrap items-center gap-2 p-4" onSubmit={async event => {
       event.preventDefault(); if (busy) return
       setBusy(true)
-      try { if (await add({ symbol, condition, target_price: Number(target), note })) { setTarget(''); setNote('') } }
+      try { if (await add({ symbol, condition, target_price: Number(target), note, ask_feedback: askFeedback })) {
+        setTarget(''); setNote(''); setAskFeedback(false)
+      } }
       finally { setBusy(false) }
     }}>
       <select aria-label="预警条件" value={condition} onChange={event => setCondition(event.target.value as typeof condition)}><option value="above">达到或高于 ≥</option><option value="below">达到或低于 ≤</option></select>
       <input aria-label="目标价 USD" min="0.0001" step="any" type="number" className="w-28" placeholder="目标价 USD" required value={target} onChange={event => setTarget(event.target.value)} />
       <input aria-label="预警备注" className="min-w-[110px] flex-1" placeholder="备注（选填）" maxLength={500} value={note} onChange={event => setNote(event.target.value)} />
       <button disabled={busy} className="primary"><Plus size={14} /> 添加</button>
+      <label className="flex w-full min-w-0 items-center gap-2 text-sm">
+        <input type="checkbox" checked={askFeedback} onChange={event => setAskFeedback(event.target.checked)} />
+        触发后询问是否查看持仓或挂单
+      </label>
     </form>
     {alerts.length === 0 && <p className="muted px-4 pb-4">此标的尚无预警。保持工作区连接以监测价格。</p>}
     <ul className="divide-y divide-white/[0.05]">{alerts.map(alert => <li className="flex items-center gap-2.5 border-t border-white/[0.06] px-4 py-2.5 text-xs transition-colors hover:bg-white/[0.02]" key={alert.id}>
       <span className="font-mono">{alert.condition === 'above' ? '≥' : '≤'} ${fmt(alert.target_price, 4)}</span>
       <span className={alert.triggered ? 'text-amber-300' : 'text-sky-300'}>{alert.triggered ? '已触发' : '监测中'}</span>
+      {alert.ask_feedback && <span className="text-violet-300">可回复</span>}
       <span className="flex-1 break-all text-slate-400">{alert.note}</span>
       <button className="icon" aria-label={`重置预警 ${alert.id}`} disabled={!alert.triggered} onClick={() => reset(alert.id)}><RotateCcw size={13} /></button>
       <button className="icon" aria-label={`删除预警 ${alert.id}`} onClick={() => remove(alert.id)}><Trash2 size={13} /></button>

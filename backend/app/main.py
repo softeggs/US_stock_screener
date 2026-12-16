@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from time import monotonic
 from typing import Any, Callable
+from uuid import UUID
 
 import httpx
 
@@ -23,7 +24,7 @@ from .hsbc_trade_preview import TradePreviewDraft, TradePreviewQueue
 from .hsbc_profit import ExecutionDetail
 from .hsbc_refresh import HsbcRefreshQueue
 from .market_data import MarketData, test_proxy
-from .ras_relay import ORIGIN, RelayPublisher, RelayTargets, credential
+from .ras_relay import ORIGIN, ConfirmationDraft, RelayPublisher, RelayTargets, credential
 from .mcp_server import ScreenerService, create_mcp_server
 from .schemas import (
     ActiveViewState, AlertCreate, AlertEvent, AlertItem, AppSettings, CandleSeries, CrossPredictionResult, CrossPredictorConfig,
@@ -133,7 +134,9 @@ def create_app(
 
     @app.get('/api/relay/status')
     def get_relay_status() -> dict[str, Any]:
-        return {'state': relay_status, 'origin': relay.origin if relay else ORIGIN, 'outbox': storage.relay_counts()}
+        replies = storage.relay_alert_reply_counts()
+        return {'state': relay_status, 'origin': relay.origin if relay else ORIGIN, 'outbox': storage.relay_counts(),
+                **({'alert_feedback': replies} if replies else {})}
 
     @app.post('/api/relay/test')
     async def test_relay(origin: str | None = Header(default=None)) -> dict[str, int]:
@@ -150,6 +153,105 @@ def create_app(
         except (httpx.RequestError, ValueError, KeyError) as error:
             raise HTTPException(502, '无法确认公网平台是否接收，请先检查设备再重试') from error
         return {'accepted': accepted, 'total': total}
+
+    def configured_relay() -> RelayPublisher:
+        if relay is None:
+            raise HTTPException(409, '请配置 Ras 通知组和本机发件凭据后重启看盘工具')
+        return relay
+
+    async def feedback_request(endpoint: str, payload: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return await configured_relay().feedback_request(endpoint, payload)
+        except httpx.HTTPStatusError as error:
+            code = error.response.status_code
+            try:
+                detail = error.response.json().get('error')
+            except (ValueError, AttributeError):
+                detail = None
+            if code in (400, 403, 404, 409, 410) and detail == '接口不存在':
+                raise HTTPException(502, '当前 Ras 通知服务尚未提供反馈接口') from error
+            status = code if code in (400, 403, 404, 409, 410, 429) else 502
+            message = detail if isinstance(detail, str) else f'通知平台请求失败（HTTP {code}）'
+            raise HTTPException(status, message) from error
+        except (httpx.RequestError, ValueError) as error:
+            raise HTTPException(502, '暂时无法确认通知平台结果，请稍后重试') from error
+
+    @app.get('/api/relay/feedback-targets')
+    async def feedback_targets() -> dict[str, Any]:
+        return await feedback_request('feedback-targets', configured_relay().route)
+
+    def confirmation_item(row: dict[str, Any]) -> dict[str, Any]:
+        info = json.loads(row['payload'])
+        return {'id': row['id'], 'relay_id': row['relay_id'], 'created': row['created'],
+                'question': info['feedback']['question'], 'round': info['feedback']['round'],
+                'device_ids': info['deviceIds']}
+
+    @app.get('/api/relay/confirmations')
+    def list_confirmations() -> list[dict[str, Any]]:
+        return [confirmation_item(row) for row in storage.confirmations()]
+
+    async def send_confirmation(row: dict[str, Any]) -> dict[str, Any]:
+        if row['relay_id'] is None:
+            payload = json.loads(row['payload'])
+            config = configured_relay().route
+            if payload['groupId'] != config['groupId'] or (
+                config.get('deviceIds') and not set(payload['deviceIds']).issubset(config['deviceIds'])
+            ):
+                raise HTTPException(409, '原目标与当前通知配置不一致')
+            result = await feedback_request('feedback-messages', payload)
+            try:
+                relay_id = str(UUID(result['id']))
+                if result.get('feedback') is not True:
+                    raise ValueError('反馈未登记')
+            except (ValueError, KeyError, TypeError, AttributeError) as error:
+                raise HTTPException(502, '通知平台未确认已登记反馈，可重试原请求') from error
+            storage.mark_confirmation(row['id'], relay_id)
+            row['relay_id'] = relay_id
+        return confirmation_item(row)
+
+    @app.post('/api/relay/confirmations')
+    async def create_confirmation(draft: ConfirmationDraft, origin: str | None = Header(default=None)) -> dict[str, Any]:
+        if origin not in ORIGINS:
+            raise HTTPException(403, '不允许的请求来源')
+        config = configured_relay().route
+        devices = sorted(str(device) for device in draft.device_ids)
+        if config.get('deviceIds') and not set(devices).issubset(config['deviceIds']):
+            raise HTTPException(403, '目标设备不在本机发件配置中')
+        request_id = str(draft.id)
+        previous = storage.confirmation(str(draft.previous_id)) if draft.previous_id else None
+        if draft.previous_id and (not previous or not previous['relay_id']):
+            raise HTTPException(409, '上一轮尚未发出')
+        last = json.loads(previous['payload'])['feedback'] if previous else None
+        feedback = {
+            'taskId': last['taskId'] if last else request_id,
+            'round': last['round'] + 1 if last else 1,
+            'question': draft.question, 'mode': draft.mode, 'policy': draft.policy,
+            'options': [{'id': f'option-{i}', 'label': label} for i, label in enumerate(draft.options, 1)],
+            'deadlineAt': draft.deadline_at,
+        }
+        payload = {'groupId': config['groupId'], 'deviceIds': devices, 'requestId': request_id,
+                   'title': f"美股看盘 · 确认请求（第 {feedback['round']} 轮）",
+                   'body': '打开通知详情查看问题并回复。', 'feedback': feedback}
+        row = storage.save_confirmation(request_id, payload)
+        if json.loads(row['payload']) != payload:
+            raise HTTPException(409, '请求编号已经用于另一条确认')
+        return await send_confirmation(row)
+
+    @app.post('/api/relay/confirmations/{request_id}/retry')
+    async def retry_confirmation(request_id: UUID, origin: str | None = Header(default=None)) -> dict[str, Any]:
+        if origin not in ORIGINS:
+            raise HTTPException(403, '不允许的请求来源')
+        row = storage.confirmation(str(request_id))
+        if not row:
+            raise HTTPException(404, '确认请求不存在')
+        return await send_confirmation(row)
+
+    @app.get('/api/relay/confirmations/{request_id}')
+    async def read_confirmation(request_id: UUID) -> dict[str, Any]:
+        row = storage.confirmation(str(request_id))
+        if not row or not row['relay_id']:
+            raise HTTPException(404, '确认请求尚未发出')
+        return await feedback_request('feedback', {'id': row['relay_id']})
 
     def hsbc_status_snapshot() -> dict[str, Any]:
         now = monotonic()
@@ -414,6 +516,8 @@ def create_app(
 
     @app.post('/api/alerts', status_code=201)
     def add_alert(alert: AlertCreate) -> AlertItem:
+        if alert.ask_feedback and relay is None:
+            raise HTTPException(409, '请先配置 Ras 通知转发，再创建需要反馈的预警')
         return storage.add_alert(alert)
 
     @app.delete('/api/alerts/{alert_id}', status_code=204)
