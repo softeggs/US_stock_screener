@@ -11,6 +11,8 @@
     "https://www.hsbc.com.hk/zh-hk/online/*",
     "https://www.hsbc.com.hk/zh-hk/auth/*",
     "https://www.hsbc.com.hk/zh-hk/log-off/*",
+    "https://www.hsbc.com.hk/zh-hk/login/*",
+    "https://www.hsbc.com.hk/login*",
     "http://127.0.0.1:8000/*"
   ],
   "background": { "service_worker": "service-worker.js" },

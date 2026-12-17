@@ -4,10 +4,67 @@ const API = 'http://127.0.0.1:8000/api'
 const ALARM = 'hsbc-background-check'
 const DEFAULT_INTERVAL = 1
 const TARGET_ORIGIN = 'https://investments4.personal-banking.hsbc.com.hk'
-const debugLog = HsbcDebugLog.create(chrome.storage.local)
+async function postSessionLog(entry) {
+  try {
+    await fetch(`${API}/hsbc/session-logs`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(entry),
+      signal: typeof AbortSignal !== 'undefined' ? AbortSignal.timeout(3000) : undefined,
+    })
+  } catch { /* 本机服务未就绪时静默忽略，日志仍保存在本地存储。 */ }
+}
+
+const debugLog = HsbcDebugLog.create(chrome.storage.local, 500, { onEntry: postSessionLog })
 const KEEPALIVE_ALARM = 'hsbc-keepalive-expiry'
 const TRADE_PREVIEW_ALARM = 'hsbc-trade-preview'
 const BANK_STATUS_ALARM = 'hsbc-bank-status'
+const HSBC_TAB_PATTERNS = [
+  'https://investments4.personal-banking.hsbc.com.hk/stb/*',
+  'https://www.hsbc.com.hk/zh-hk/online/*',
+  'https://www.hsbc.com.hk/zh-hk/auth/*',
+  'https://www.hsbc.com.hk/zh-hk/log-off/*',
+  'https://www.hsbc.com.hk/zh-hk/login/*',
+  'https://www.hsbc.com.hk/login*',
+]
+
+async function queryHsbcTabs() {
+  try {
+    const tabs = await chrome.tabs.query({ url: HSBC_TAB_PATTERNS })
+    return Array.isArray(tabs) ? tabs : []
+  } catch { return [] }
+}
+
+async function collectTabContext() {
+  const [{ ownedTabs = {} }, tabs] = await Promise.all([
+    chrome.storage.session.get(['ownedTabs']).catch(() => ({})),
+    queryHsbcTabs(),
+  ])
+  const ownedIds = Object.values(ownedTabs || {}).filter(Number.isInteger)
+  return HsbcBackground.summarizeHsbcTabs(tabs, ownedIds)
+}
+
+async function setOwnedTab(kind, tabId) {
+  const { ownedTabs = {} } = await chrome.storage.session.get(['ownedTabs'])
+  await chrome.storage.session.set({ ownedTabs: { ...ownedTabs, [kind]: tabId } })
+}
+
+async function clearOwnedTab(kind, tabId) {
+  const { ownedTabs = {} } = await chrome.storage.session.get(['ownedTabs'])
+  if (ownedTabs[kind] !== tabId) return
+  const next = { ...ownedTabs }
+  delete next[kind]
+  if (Object.keys(next).length) await chrome.storage.session.set({ ownedTabs: next })
+  else await chrome.storage.session.remove('ownedTabs')
+}
+
+async function recordObservedTab(tabId) {
+  if (!Number.isInteger(tabId)) return
+  const { bankObservedTabs = [] } = await chrome.storage.session.get(['bankObservedTabs'])
+  if (!bankObservedTabs.includes(tabId)) {
+    await chrome.storage.session.set({ bankObservedTabs: [...bankObservedTabs, tabId].slice(-50) })
+  }
+}
 
 let workSocket = null
 let workHeartbeat = null
@@ -31,6 +88,7 @@ function connectWorkSocket() {
     }
     ping()
     workHeartbeat = setInterval(ping, 20000)
+    void debugLog.add('ws_connected').catch(() => {})
     void recoverOpenBankPages(true).catch(() => {})
   }
   socket.onmessage = event => {
@@ -46,6 +104,7 @@ function connectWorkSocket() {
     if (workHeartbeat) clearInterval(workHeartbeat)
     workHeartbeat = null
     workSocket = null
+    void debugLog.add('ws_disconnected', { reason: 'work_socket_closed' }).catch(() => {})
     workRetry = setTimeout(connectWorkSocket, workRetryDelay)
     workRetryDelay = Math.min(workRetryDelay * 2, 30000)
   }
@@ -133,8 +192,16 @@ async function trackCollection(mode, kind, operation, isValid) {
 }
 
 async function getSettings() {
-  const stored = await chrome.storage.local.get(['intervalMinutes', 'baseline', 'pending', 'lastResult', 'lastError', 'orderPending', 'orderResult', 'orderError', 'orderBaseline', 'backgroundEnabled', 'backgroundError'])
-  return { intervalMinutes: stored.intervalMinutes || DEFAULT_INTERVAL, ...stored }
+  const stored = await chrome.storage.local.get([
+    'intervalMinutes', 'baseline', 'pending', 'lastResult', 'lastError',
+    'orderPending', 'orderResult', 'orderError', 'orderBaseline',
+    'backgroundEnabled', 'backgroundError', 'singleIdleSession',
+  ])
+  return {
+    intervalMinutes: stored.intervalMinutes || DEFAULT_INTERVAL,
+    singleIdleSession: stored.singleIdleSession !== false,
+    ...stored,
+  }
 }
 
 async function setAlarm() {
@@ -173,7 +240,11 @@ async function claimTradePreview() {
     tabId = tab.id
     if (!Number.isInteger(tabId)) throw new Error('无法打开汇丰页面')
     activeTradePreview = { id: item.id, tabId }
-    await chrome.storage.session.set({ [`tradePreview:${tabId}`]: item.id })
+    const { tradePreviewTabs = [] } = await chrome.storage.session.get(['tradePreviewTabs'])
+    await chrome.storage.session.set({
+      [`tradePreview:${tabId}`]: item.id,
+      tradePreviewTabs: [...new Set([...tradePreviewTabs, tabId])].slice(-20),
+    })
     await HsbcBackground.waitForPage(chrome, tabId)
     const current = await chrome.tabs.get(tabId)
     if (current.url !== `${TARGET_ORIGIN}/stb/zh-hk/portfolio`) throw new Error('汇丰页面已跳转，请检查登录状态')
@@ -200,6 +271,7 @@ async function claimTradePreview() {
     if (tabId != null) {
       await chrome.tabs.remove(tabId).catch(() => {})
       await chrome.storage.session.remove(`tradePreview:${tabId}`)
+      await untrackTradePreviewTab(tabId)
     }
     activeTradePreview = null
     tradePreviewRunning = false
@@ -215,6 +287,28 @@ async function reportStatus(payload) {
   }).then(response => {
     if (!response.ok) throw new Error(`状态上报失败 (${response.status})`)
   })
+  const next = { status: payload.status, page: payload.page || 'unknown', diagnostic: payload.diagnostic || '' }
+  const { lastReportedStatus = null } = await chrome.storage.session.get(['lastReportedStatus']).catch(() => ({}))
+  if (!lastReportedStatus || lastReportedStatus.status !== next.status || lastReportedStatus.page !== next.page || lastReportedStatus.diagnostic !== next.diagnostic) {
+    await chrome.storage.session.set({ lastReportedStatus: next }).catch(() => {})
+    const tabCtx = await collectTabContext()
+    await debugLog.add('status_changed', {
+      status: next.status,
+      page: next.page,
+      diagnostic: next.diagnostic,
+      reason: lastReportedStatus?.status && lastReportedStatus.status !== next.status ? `${lastReportedStatus.status}->${next.status}` : '',
+      ...tabCtx,
+    }).catch(() => {})
+    if (next.status === 'expired') {
+      await debugLog.add('session_expired', {
+        status: 'expired',
+        page: next.page,
+        diagnostic: next.diagnostic || 'session_expired',
+        reason: lastReportedStatus?.status ? `${lastReportedStatus.status}->expired` : 'expired',
+        ...tabCtx,
+      }).catch(() => {})
+    }
+  }
 }
 
 async function targetTabs() {
@@ -372,37 +466,46 @@ async function readOwnedOrderDetail(id, reference, original, messageType = 'CHEC
 }
 
 const backgroundRunner = HsbcBackground.createRunner({
-  ensureTabs: async () => {
+  runHoldings: () => trackCollection('auto', 'holdings', async () => {
     await requireBackgroundEnabled()
-    const { ownedTabs = {} } = await chrome.storage.session.get(['ownedTabs'])
-    return HsbcBackground.ensureOwnedTabs(chrome, ownedTabs, async ids => {
-      await chrome.storage.session.set({ ownedTabs: ids })
-      await requireBackgroundEnabled()
-    })
-  },
-  refreshAndInspect: (id, kind) => trackCollection('auto', kind, async () => {
-    await requireBackgroundEnabled()
-    await HsbcBackground.waitForPage(chrome, id)
-    const result = await HsbcBackground.refreshAndInspect(chrome, id, kind,
-      (tabId, reload) => HsbcBackground.waitForReload(chrome, tabId, reload), async tabId => {
+    const startedAt = Date.now()
+    const holdings = await HsbcBackground.withOwnedTab(chrome, 'holdings', {
+      saveOwned: async tabId => {
+        await setOwnedTab('holdings', tabId)
+        await requireBackgroundEnabled()
+        await debugLog.add('query_tab_opened', {
+          page: 'holdings',
+          host: 'investments4.personal-banking.hsbc.com.hk',
+          path: '/stb/zh-hk/portfolio',
+          ...(await collectTabContext()),
+        }).catch(() => {})
+      },
+      clearOwned: async tabId => {
+        await clearOwnedTab('holdings', tabId)
+        await debugLog.add('query_tab_closed', {
+          page: 'holdings',
+          durationMs: Date.now() - startedAt,
+          ...(await collectTabContext()),
+        }).catch(() => {})
+      },
+      work: async tabId => {
         const sendReady = message => HsbcBackground.sendWhenReady(async () => {
           await requireBackgroundEnabled()
           const tab = await chrome.tabs.get(tabId)
-          const route = kind === 'holdings' ? 'portfolio' : 'order-status'
-          if (tab.url !== `${TARGET_ORIGIN}/stb/zh-hk/${route}`) throw HsbcBackground.navigationError(tab.url)
+          if (tab.url !== `${TARGET_ORIGIN}/stb/zh-hk/portfolio`) throw HsbcBackground.navigationError(tab.url)
           return chrome.tabs.sendMessage(tabId, message)
         })
         const selected = await sendReady({ type: 'SELECT_US_MARKET' })
         if (!selected?.ok) throw new Error(selected?.error || '无法切换美国市场')
-        return HsbcBackground.inspectWhenReady(() => sendReady({ type: kind === 'holdings' ? 'CHECK_HOLDINGS' : 'CHECK_ORDERS' }))
-      })
-    await requireBackgroundEnabled()
-    if (kind !== 'orders' || !result?.unresolved?.length) return result
-    const completed = await HsbcBackground.completeOrderDetails(result,
-      reference => readOwnedOrderDetail(id, reference, result), HsbcLogic.applyOrderDetail)
-    return { ...completed, listSnapshot: result }
-  }, result => kind === 'holdings' ? result?.ok && result?.status === 'connected' : result?.ok),
-  save: async ({ holdings, orders }) => {
+        return HsbcBackground.inspectWhenReady(() => sendReady({ type: 'CHECK_HOLDINGS' }))
+      },
+    })
+    if (!holdings?.ok || (holdings.status && holdings.status !== 'connected')) {
+      const error = new Error(holdings?.diagnostic || '持仓页面检查失败')
+      if (holdings?.status === 'expired') error.code = 'session_expired'
+      throw error
+    }
+    // 持仓临时页已关闭，再执行解析与本地同步，确保任意时刻至多存在一个查询页。
     await requireBackgroundEnabled()
     const response = await fetch(`${API}/positions/parse-hsbc`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ raw_text: holdings.rawText }),
@@ -414,8 +517,7 @@ const backgroundRunner = HsbcBackground.createRunner({
     const checked = { ...holdings, positions: parsed.items, warnings: parsed.warnings, checkedAt: Date.now() }
     const state = await getSettings()
     const holdingPreview = HsbcBackground.prepareHoldingsPreview(state, checked, HsbcLogic.computeDiff)
-    const orderPreview = HsbcBackground.prepareOrderPreview(state, orders)
-    await chrome.storage.local.set({ ...holdingPreview, ...orderPreview, backgroundError: '' })
+    await chrome.storage.local.set({ ...holdingPreview, backgroundError: '' })
     // 仅在持仓校验通过后上报连接，供 GUI 和网页使用同一状态。
     await reportStatus({ status: 'connected', page: 'holdings', diagnostic: '' })
     if (!confirmationInProgress) {
@@ -426,40 +528,158 @@ const backgroundRunner = HsbcBackground.createRunner({
       } catch (error) {
         await chrome.storage.local.set({ lastError: `持仓自动同步失败：${String(error?.message || error)}` })
       }
-      const latestOrders = orderPreview.orderResult
-      if (latestOrders?.ok) {
-        try {
-          await requireBackgroundEnabled()
-          await HsbcLogic.syncOrderSnapshot({ snapshot: { rows: latestOrders.rows }, lastResult: latestOrders, fetchImpl: fetch })
-          await chrome.storage.local.set({ orderBaseline: latestOrders.rows, orderPending: null, orderError: '' })
-          // 同步列表后逐笔补充真实成交价；仅采集当前可见页，失败不影响订单同步。
-          const neededResponse = await fetch(`${API}/orders/execution-needed`, { method: 'POST' })
-          if (neededResponse.ok) {
-            const neededList = await neededResponse.json()
-            if (!Array.isArray(neededList)) throw new Error('成交详情待采集列表无效')
-            const needed = new Set(neededList)
-            const { ownedTabs = {} } = await chrome.storage.session.get(['ownedTabs'])
-            const original = latestOrders.listSnapshot || latestOrders
-            for (const order of latestOrders.rows.filter(row => row.executed_quantity > 0 && needed.has(row.reference)).slice(0, 10)) {
-              try {
-                const detail = await readOwnedOrderDetail(ownedTabs.orders, order.reference, original, 'CHECK_EXECUTION_DETAIL')
-                if (detail.reference !== order.reference || detail.symbol !== order.symbol) throw new Error('成交详情与订单不匹配')
-                const saved = await fetch(`${API}/orders/execution-detail`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(detail) })
-                if (!saved.ok) throw new Error('成交详情保存失败')
-              } catch (error) { await debugLog.add('execution_detail_failed').catch(() => {}); break }
-            }
-          }
-        } catch (error) {
-          await chrome.storage.local.set({ orderError: `订单自动同步失败：${String(error?.message || error)}` })
-        }
-      }
     }
-  },
+    return checked
+  }, result => result?.ok && result?.status === 'connected'),
+  runOrders: () => trackCollection('auto', 'orders', async () => {
+    await requireBackgroundEnabled()
+    const startedAt = Date.now()
+    return HsbcBackground.withOwnedTab(chrome, 'orders', {
+      saveOwned: async tabId => {
+        await setOwnedTab('orders', tabId)
+        await requireBackgroundEnabled()
+        await debugLog.add('query_tab_opened', {
+          page: 'orders',
+          host: 'investments4.personal-banking.hsbc.com.hk',
+          path: '/stb/zh-hk/order-status',
+          ...(await collectTabContext()),
+        }).catch(() => {})
+      },
+      clearOwned: async tabId => {
+        await clearOwnedTab('orders', tabId)
+        await debugLog.add('query_tab_closed', {
+          page: 'orders',
+          durationMs: Date.now() - startedAt,
+          ...(await collectTabContext()),
+        }).catch(() => {})
+      },
+      work: async tabId => {
+        const sendReady = message => HsbcBackground.sendWhenReady(async () => {
+          await requireBackgroundEnabled()
+          const tab = await chrome.tabs.get(tabId)
+          if (tab.url !== `${TARGET_ORIGIN}/stb/zh-hk/order-status`) throw HsbcBackground.navigationError(tab.url)
+          return chrome.tabs.sendMessage(tabId, message)
+        })
+        const selected = await sendReady({ type: 'SELECT_US_MARKET' })
+        if (!selected?.ok) throw new Error(selected?.error || '无法切换美国市场')
+        let result = await HsbcBackground.inspectWhenReady(() => sendReady({ type: 'CHECK_ORDERS' }))
+        await requireBackgroundEnabled()
+        if (result?.unresolved?.length) {
+          const completed = await HsbcBackground.completeOrderDetails(result,
+            reference => readOwnedOrderDetail(tabId, reference, result), HsbcLogic.applyOrderDetail)
+          result = { ...completed, listSnapshot: result }
+        }
+        await requireBackgroundEnabled()
+        const state = await getSettings()
+        const orderPreview = HsbcBackground.prepareOrderPreview(state, result)
+        await chrome.storage.local.set({ ...orderPreview, backgroundError: '' })
+        const latestOrders = orderPreview.orderResult
+        if (!confirmationInProgress && latestOrders?.ok) {
+          try {
+            await requireBackgroundEnabled()
+            await HsbcLogic.syncOrderSnapshot({ snapshot: { rows: latestOrders.rows }, lastResult: latestOrders, fetchImpl: fetch })
+            await chrome.storage.local.set({ orderBaseline: latestOrders.rows, orderPending: null, orderError: '' })
+            // 同步列表后立即复用当前订单页补全真实成交价，结束时在 finally 中立刻关闭该页。
+            const neededResponse = await fetch(`${API}/orders/execution-needed`, { method: 'POST' })
+            if (neededResponse.ok) {
+              const neededList = await neededResponse.json()
+              if (!Array.isArray(neededList)) throw new Error('成交详情待采集列表无效')
+              const needed = new Set(neededList)
+              const original = latestOrders.listSnapshot || latestOrders
+              for (const order of latestOrders.rows.filter(row => row.executed_quantity > 0 && needed.has(row.reference)).slice(0, 10)) {
+                try {
+                  const detail = await readOwnedOrderDetail(tabId, order.reference, original, 'CHECK_EXECUTION_DETAIL')
+                  if (detail.reference !== order.reference || detail.symbol !== order.symbol) throw new Error('成交详情与订单不匹配')
+                  const saved = await fetch(`${API}/orders/execution-detail`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(detail) })
+                  if (!saved.ok) throw new Error('成交详情保存失败')
+                } catch {
+                  await debugLog.add('execution_detail_failed', { page: 'orders', reason: 'execution_detail_read_or_save_failed' }).catch(() => {})
+                  break
+                }
+              }
+            }
+          } catch (error) {
+            await chrome.storage.local.set({ orderError: `订单自动同步失败：${String(error?.message || error)}` })
+          }
+        }
+        return result
+      },
+    })
+  }, result => result?.ok),
 })
 
 let backgroundRunning = null
 let confirmationInProgress = false
 let bootstrapRunning = null
+
+async function untrackTradePreviewTab(tabId) {
+  if (!Number.isInteger(tabId)) return
+  const { tradePreviewTabs = [] } = await chrome.storage.session.get(['tradePreviewTabs']).catch(() => ({}))
+  if (!Array.isArray(tradePreviewTabs) || !tradePreviewTabs.includes(tabId)) return
+  const next = tradePreviewTabs.filter(id => id !== tabId)
+  if (next.length) await chrome.storage.session.set({ tradePreviewTabs: next }).catch(() => {})
+  else await chrome.storage.session.remove('tradePreviewTabs').catch(() => {})
+}
+
+async function cleanupSubmittedTradeTab(tabId, rawUrl) {
+  if (!Number.isInteger(tabId)) return false
+  const { singleIdleSession } = await getSettings()
+  if (!singleIdleSession) return false
+  const { ownedTabs = {} } = await chrome.storage.session.get(['ownedTabs']).catch(() => ({}))
+  const ownedIds = Object.values(ownedTabs || {}).filter(Number.isInteger)
+  const tabs = await queryHsbcTabs()
+  const { keepTab } = HsbcBackground.selectIdleKeepTab(tabs, { ownedTabIds: [...ownedIds, tabId] })
+  // 仅当浏览器中还存在其他已登录汇丰主会话页时才关闭刚完成下单的临时页，避免误清空全部会话。
+  if (!keepTab) return false
+  try {
+    await chrome.tabs.remove(tabId)
+  } catch { return false }
+  const info = HsbcBackground.classifyHsbcUrl(rawUrl)
+  const tabCtx = await collectTabContext()
+  await debugLog.add('idle_tab_closed', {
+    host: info?.host || 'investments4.personal-banking.hsbc.com.hk',
+    path: info?.path || '/stb/zh-hk/portfolio',
+    page: 'holdings',
+    reason: 'after_trade_receipt',
+    diagnostic: 'trade_submitted_keep_primary',
+    ...tabCtx,
+  }).catch(() => {})
+  await enforceSingleIdleSession('after_trade_receipt')
+  return true
+}
+
+async function enforceSingleIdleSession(trigger = 'idle') {
+  const { singleIdleSession } = await getSettings()
+  if (!singleIdleSession) return 0
+  if (backgroundRunning || bootstrapRunning || tradePreviewRunning) return 0
+  const { bankLoggedIn = false, ownedTabs = {}, tradePreviewTabs = [] } = await chrome.storage.session.get(['bankLoggedIn', 'ownedTabs', 'tradePreviewTabs'])
+  if (!bankLoggedIn) return 0
+  const ownedTabIds = Object.values(ownedTabs || {}).filter(Number.isInteger)
+  const protectedTabIds = [
+    ...(Array.isArray(tradePreviewTabs) ? tradePreviewTabs : []),
+    ...(Number.isInteger(activeTradePreview?.tabId) ? [activeTradePreview.tabId] : []),
+  ].filter(Number.isInteger)
+  const tabs = await queryHsbcTabs()
+  const { keepInfo, closeTabs } = HsbcBackground.selectIdleKeepTab(tabs, { ownedTabIds, protectedTabIds })
+  if (!closeTabs.length) return 0
+  let closedCount = 0
+  for (const { tab, info } of closeTabs) {
+    try {
+      await chrome.tabs.remove(tab.id)
+      closedCount++
+      const tabCtx = await collectTabContext()
+      await debugLog.add('idle_tab_closed', {
+        host: info.host,
+        path: info.path,
+        page: ['holdings', 'orders', 'dashboard'].includes(info.kind) ? info.kind : 'other',
+        reason: trigger,
+        diagnostic: keepInfo ? `keep:${keepInfo.kind}` : '',
+        ...tabCtx,
+      }).catch(() => {})
+    } catch { /* 标签页可能已被用户手动关闭。 */ }
+  }
+  return closedCount
+}
 
 async function bootstrapFromDashboard(sender, hasTradingLink = true) {
   let url
@@ -516,20 +736,29 @@ async function bootstrapFromDashboard(sender, hasTradingLink = true) {
       if (id != null) await chrome.storage.session.remove('ownedTabs')
     }
   })()
-  try { await bootstrapRunning } finally { bootstrapRunning = null }
+  try { await bootstrapRunning } finally {
+    bootstrapRunning = null
+    void enforceSingleIdleSession('after_bootstrap').catch(() => {})
+  }
 }
 
 async function performBackgroundCheck() {
   try {
     await requireBackgroundEnabled()
     const result = await backgroundRunner.run()
-    await debugLog.add('background_check_ok').catch(() => {})
+    await debugLog.add('background_check_ok', { ...(await collectTabContext()) }).catch(() => {})
     return result
   } catch (error) {
     const { backgroundEnabled } = await getSettings()
     if (backgroundEnabled) {
-      await debugLog.add('background_check_failed').catch(() => {})
       const message = String(error?.message || error)
+      const tabCtx = await collectTabContext()
+      await debugLog.add('background_check_failed', {
+        status: error?.code === 'session_expired' ? 'expired' : 'unknown',
+        diagnostic: error?.code === 'session_expired' ? 'session_expired' : 'background_check_failed',
+        reason: message,
+        ...tabCtx,
+      }).catch(() => {})
       // 保留用户的启用选择；重新检测到登录后才恢复检查。
       await chrome.storage.local.set({ backgroundError: message, lastResult: null, orderResult: null })
       await chrome.storage.session.set({ bankLoggedIn: false })
@@ -547,7 +776,11 @@ async function performBackgroundCheck() {
 async function runBackgroundCheck(forConfirmation = false) {
   if (backgroundRunning || (confirmationInProgress && !forConfirmation)) return false
   backgroundRunning = performBackgroundCheck()
-  try { return await backgroundRunning } finally { backgroundRunning = null }
+  try { return await backgroundRunning }
+  finally {
+    backgroundRunning = null
+    void enforceSingleIdleSession('after_background_check').catch(() => {})
+  }
 }
 
 async function runWhenLoggedIn() {
@@ -655,13 +888,15 @@ async function inspectOpenBankPages(statusOnly) {
       const sender = { id: chrome.runtime.id, tab: { id: tab.id }, frameId: 0, url: tab.url }
       if (origin === TARGET_ORIGIN) {
         if (statusOnly) {
-          const { bankObservedTabs = [] } = await chrome.storage.session.get(['bankObservedTabs'])
-          await chrome.storage.session.set({ bankLoggedIn: true, bankObservedTabs: [...new Set([...bankObservedTabs, tab.id])].slice(-50) })
+          await recordObservedTab(tab.id)
+          await chrome.storage.session.set({ bankLoggedIn: true })
           await reportStatus({ status: 'connected', page: 'other', diagnostic: '' })
         } else await handlePageStatus({ status: 'connected', page: 'other', diagnostic: '' }, sender)
+        void enforceSingleIdleSession('open_bank_scan').catch(() => {})
         return
       }
       if (origin === 'https://www.hsbc.com.hk' && (evidence.tradingLink || /^\/zh-hk\/online\/dashboard\/?$/.test(new URL(tab.url).pathname))) {
+        await recordObservedTab(tab.id)
         dashboard = { sender, tradingLink: evidence.tradingLink }
       }
     } catch { /* 页面切换或本机服务未就绪时，由下一轮重新检查。 */ }
@@ -670,6 +905,7 @@ async function inspectOpenBankPages(statusOnly) {
     if (!statusOnly && dashboard.tradingLink) await bootstrapFromDashboard(dashboard.sender)
     else await reportStatus({ status: 'connected', page: 'other',
       diagnostic: bootstrapRunning ? 'trading_platform_initializing' : bankLoggedIn ? 'dashboard_trading_ready' : 'dashboard_authenticated' })
+    void enforceSingleIdleSession('dashboard_scan').catch(() => {})
   } else if (statusOnly && !(bootstrapRunning || backgroundRunning)) {
     await reportStatus(expired
       ? { status: 'expired', page: 'login', diagnostic: 'session_expired' }
@@ -683,9 +919,26 @@ chrome.tabs.onUpdated.addListener((tabId, change) => {
   void (async () => {
     const { bankObservedTabs = [], ownedTabs = {}, bankLoggedIn } = await chrome.storage.session.get(['bankObservedTabs', 'ownedTabs', 'bankLoggedIn'])
     if (!bankLoggedIn || !bankObservedTabs.includes(tabId) || Object.values(ownedTabs).includes(tabId)) return
+    const info = HsbcBackground.classifyHsbcUrl(change.url)
+    const tabCtx = await collectTabContext()
+    await debugLog.add('session_redirect_detected', {
+      status: 'expired',
+      page: 'login',
+      host: info?.host,
+      path: info?.path,
+      diagnostic: 'session_expired',
+      reason: 'tab_redirected_to_auth_or_logoff',
+      ...tabCtx,
+    }).catch(() => {})
     await chrome.storage.session.set({ bankLoggedIn: false, bankObservedTabs: bankObservedTabs.filter(id => id !== tabId) })
     await reportStatus({ status: 'expired', page: 'login', diagnostic: 'session_expired' })
   })().catch(() => undefined)
+})
+chrome.tabs.onRemoved?.addListener(tabId => {
+  void (async () => {
+    await chrome.storage.session.remove(`tradePreview:${tabId}`).catch(() => {})
+    await untrackTradePreviewTab(tabId)
+  })()
 })
 chrome.alarms.onAlarm.addListener(alarm => {
   // 未确认登录时等待用户页面的登录事件，避免每分钟新建登录页。
@@ -711,8 +964,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const response = await fetch(`${API}/hsbc/trade-preview/${message.id}/result`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status: 'submitted', message: '银行已收到交易指示' }) })
       if (!response.ok) return { ok: false }
       await chrome.storage.session.remove(key)
-      return { ok: true }
-    })().then(sendResponse).catch(() => sendResponse({ ok: false }))
+      await untrackTradePreviewTab(tabId)
+      return { ok: true, cleanupTabId: tabId, cleanupUrl: sender.url }
+    })().then(result => {
+      if (!result?.ok) { sendResponse({ ok: false }); return }
+      sendResponse({ ok: true })
+      void cleanupSubmittedTradeTab(result.cleanupTabId, result.cleanupUrl).catch(() => {})
+    }).catch(() => sendResponse({ ok: false }))
     return true
   }
   if (message?.type === 'CHECK_TRADE_PREVIEW_REQUEST') {
@@ -747,7 +1005,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     ;(async () => {
       await keepaliveReady
       if (message.type === 'START_KEEPALIVE') {
-        if (!Number.isInteger(message.hours) || message.hours < 1 || message.hours > 4) throw new Error('时长须为 1 至 4 小时')
+        if (!Number.isInteger(message.hours) || message.hours < 1 || message.hours > 12) throw new Error('时长须为 1 至 12 小时')
         await chrome.storage.local.set({ keepaliveHours: message.hours, keepaliveUntil: HsbcKeepAlive.activeUntil(Date.now(), message.hours) })
         await debugLog.add('keepalive_started').catch(() => {})
       } else {
@@ -759,17 +1017,42 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     })().then(sendResponse).catch(error => sendResponse({ ok: false, error: String(error?.message || error) }))
     return true
   }
+  if (message?.type === 'SET_SINGLE_IDLE_SESSION') {
+    if (sender.id !== chrome.runtime.id || sender.tab) { sendResponse({ ok: false }); return false }
+    ;(async () => {
+      const enabled = message.enabled !== false
+      await chrome.storage.local.set({ singleIdleSession: enabled })
+      if (enabled) await enforceSingleIdleSession('setting_enabled')
+      return { ok: true, singleIdleSession: enabled }
+    })().then(sendResponse).catch(error => sendResponse({ ok: false, error: String(error?.message || error) }))
+    return true
+  }
   if (message?.type === 'DEBUG_LOG') {
     const allowed = ['monitor_started', 'keepalive_detected', 'keepalive_clicked', 'keepalive_closed', 'keepalive_cancelled', 'keepalive_changed', 'keepalive_click_failed']
-    let valid = false, dashboard = false
+    let valid = false, dashboard = false, info = null
     try {
       const url = new URL(sender.url)
       dashboard = HsbcKeepAlive.isDashboard(url)
+      info = HsbcBackground.classifyHsbcUrl(sender.url)
       valid = sender.id === chrome.runtime.id && sender.frameId === 0 && Number.isInteger(sender.tab?.id) &&
         HsbcKeepAlive.isHsbcPage(url)
     } catch {}
     if (!valid || !allowed.includes(message.event)) { sendResponse({ ok: false }); return false }
-    debugLog.add(message.event, { delayMs: message.data?.delayMs, dashboard }).then(() => sendResponse({ ok: true })).catch(() => sendResponse({ ok: false }))
+    ;(async () => {
+      const tabCtx = await collectTabContext()
+      const page = info && ['holdings', 'orders', 'dashboard', 'login'].includes(info.kind) ? info.kind : 'other'
+      await debugLog.add(message.event, {
+        delayMs: message.data?.delayMs,
+        promptKind: message.data?.promptKind,
+        countdownSec: message.data?.countdownSec,
+        dashboard,
+        page,
+        host: info?.host,
+        path: info?.path,
+        ...tabCtx,
+      })
+      return { ok: true }
+    })().then(sendResponse).catch(() => sendResponse({ ok: false }))
     return true
   }
   if (message?.type === 'CLEAR_DEBUG_LOGS') {

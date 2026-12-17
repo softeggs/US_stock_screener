@@ -3,15 +3,37 @@ import assert from 'node:assert/strict'
 import '../debug-log.js'
 import '../keepalive.js'
 
-test('并发写入日志不丢失，限制数量且不保存任意字段', async () => {
+test('并发写入日志不丢失，限制数量、保留结构化白名单并触发回调', async () => {
   let state = {}
+  const forwarded = []
   const storage = { get: async () => { await new Promise(resolve => setTimeout(resolve, 1)); return state }, set: async value => { state = { ...state, ...value } } }
-  const log = globalThis.HsbcDebugLog.create(storage, 2)
+  const log = globalThis.HsbcDebugLog.create(storage, 2, {
+    onEntry: async entry => {
+      forwarded.push(entry)
+      if (entry.event === 'keepalive_closed') throw new Error('callback fail isolated')
+    },
+  })
   await Promise.all([log.add('keepalive_detected', { delayMs: 12, secret: 'private' }), log.add('keepalive_clicked'), log.add('keepalive_closed')])
   assert.deepEqual(state.debugLogs.map(item => item.event), ['keepalive_clicked', 'keepalive_closed'])
-  await log.add('keepalive_detected', { delayMs: 12, secret: 'private' })
+  await log.add('keepalive_detected', {
+    delayMs: 12,
+    promptKind: 'bank_countdown',
+    countdownSec: 25,
+    userTabCount: 1,
+    ownedTabCount: 0,
+    status: 'connected',
+    page: 'dashboard',
+    host: 'www.hsbc.com.hk',
+    path: '/zh-hk/online/dashboard/',
+    secret: 'private',
+  })
+  await new Promise(resolve => setImmediate(resolve))
   assert.equal(state.debugLogs[1].delayMs, 12)
+  assert.equal(state.debugLogs[1].promptKind, 'bank_countdown')
+  assert.equal(state.debugLogs[1].countdownSec, 25)
+  assert.equal(state.debugLogs[1].userTabCount, 1)
   assert.equal('secret' in state.debugLogs[1], false)
+  assert.equal(forwarded.length, 4)
   await assert.rejects(log.add('unknown'))
   await log.clear()
   assert.deepEqual(state.debugLogs, [])

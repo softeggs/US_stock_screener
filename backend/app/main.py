@@ -11,7 +11,7 @@ from uuid import UUID
 
 import httpx
 
-from fastapi import FastAPI, Header, HTTPException, Response, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Header, HTTPException, Query, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import TypeAdapter, ValidationError
 
@@ -19,7 +19,7 @@ from .config import DATA_DIR, SettingsStore
 from .cross_predictor import predict_cross
 from .hsbc_parser import parse_hsbc_positions
 from .hsbc_orders import OrderSyncRequest, parse_hsbc_orders
-from .hsbc_status import HsbcStatusReport, HsbcStatusStore
+from .hsbc_status import HsbcSessionLogCreate, HsbcStatusReport, HsbcStatusStore
 from .hsbc_trade_preview import TradePreviewDraft, TradePreviewQueue
 from .hsbc_profit import ExecutionDetail
 from .hsbc_refresh import HsbcRefreshQueue
@@ -271,9 +271,51 @@ def create_app(
             if queue.empty():
                 queue.put_nowait('trade-preview')
 
+    def record_backend_session_log(
+        event: str,
+        *,
+        status: str | None = None,
+        page: str | None = None,
+        diagnostic: str = '',
+        reason: str = '',
+    ) -> None:
+        try:
+            storage.append_hsbc_session_log(
+                'backend',
+                {
+                    'event': event,
+                    'status': status,
+                    'page': page,
+                    'diagnostic': diagnostic[:160],
+                    'reason': reason[:160],
+                },
+            )
+        except Exception:
+            pass
+
     @app.get('/api/hsbc/status')
     async def get_hsbc_status() -> dict[str, Any]:
         return hsbc_status_snapshot()
+
+    @app.post('/api/hsbc/session-logs')
+    def create_hsbc_session_log(
+        payload: HsbcSessionLogCreate, origin: str | None = Header(default=None)
+    ) -> dict[str, Any]:
+        if allowed_extension_origin is None or origin != allowed_extension_origin:
+            raise HTTPException(403, detail='不允许的日志上报来源')
+        return storage.append_hsbc_session_log('extension', payload.model_dump(mode='json'))
+
+    @app.get('/api/hsbc/session-logs')
+    def get_hsbc_session_logs(
+        limit: int = Query(default=200, ge=1, le=1000),
+        event: str | None = None,
+        since: str | None = None,
+    ) -> list[dict[str, Any]]:
+        return storage.list_hsbc_session_logs(limit=limit, event=event, since=since)
+
+    @app.get('/api/hsbc/session-logs/summary')
+    def get_hsbc_session_logs_summary(since: str | None = None) -> dict[str, Any]:
+        return storage.summarize_hsbc_session_logs(since=since)
 
     @app.post('/api/hsbc/refresh/{kind}')
     async def create_hsbc_refresh(kind: str, origin: str | None = Header(default=None)) -> dict[str, Any]:
@@ -363,7 +405,21 @@ def create_app(
         # Origin 校验是网页扩展的跨源安全边界；本机其他客户端不应伪造扩展状态。
         if allowed_extension_origin is None or origin != allowed_extension_origin:
             raise HTTPException(status_code=403, detail='不允许的状态上报来源')
+        previous = hsbc_status.get_status()
         result = hsbc_status.report(payload)
+        if (
+            previous.stale
+            or previous.status != result.status
+            or previous.page != result.page
+            or previous.diagnostic != result.diagnostic
+        ):
+            record_backend_session_log(
+                'backend_status_changed',
+                status=result.status,
+                page=result.page,
+                diagnostic=result.diagnostic,
+                reason=f'{previous.status}->{result.status}' if previous.status != result.status else '',
+            )
         publish_hsbc_status()
         return result.model_dump(mode='json')
 
@@ -621,7 +677,8 @@ def create_app(
         saved = storage.sync_positions(payload.positions, replace_all=payload.replace_all)
         if payload.auto_watch:
             for item in saved:
-                storage.add_symbol(WatchlistItem(symbol=item.symbol))
+                if item.shares > 0:
+                    storage.add_symbol(WatchlistItem(symbol=item.symbol))
         return PositionSyncResponse(synced=len(saved), positions=saved, synced_at=datetime.now(UTC))
 
     @app.websocket('/ws/hsbc-work')
@@ -630,9 +687,18 @@ def create_app(
             await socket.close(code=1008)
             return
         await socket.accept()
+        was_online_before = hsbc_status_snapshot()['extension_online']
         queue: asyncio.Queue[str] = asyncio.Queue(maxsize=1)
         hsbc_work_subscribers.add(queue)
         hsbc_work_seen[queue] = monotonic()
+        if not was_online_before:
+            current_bank = hsbc_status.get_status()
+            record_backend_session_log(
+                'backend_extension_online',
+                status=current_bank.status,
+                page=current_bank.page,
+                diagnostic=current_bank.diagnostic,
+            )
         publish_hsbc_status()
         queue.put_nowait('trade-preview')
 
@@ -663,8 +729,16 @@ def create_app(
             hsbc_work_subscribers.discard(queue)
             hsbc_work_seen.pop(queue, None)
             if not hsbc_status_snapshot()['extension_online']:
+                previous_bank = hsbc_status.get_status()
                 # 新连接必须重新证明银行状态，旧会话不能继续放行。
                 hsbc_status.invalidate()
+                record_backend_session_log(
+                    'backend_extension_offline',
+                    status=previous_bank.status,
+                    page=previous_bank.page,
+                    diagnostic=previous_bank.diagnostic,
+                    reason='extension_work_socket_closed',
+                )
             publish_hsbc_status()
             for task in tasks:
                 task.cancel()

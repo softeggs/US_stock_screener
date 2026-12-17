@@ -3,7 +3,7 @@ import sqlite3
 from time import time
 from typing import Any
 from uuid import uuid4
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
@@ -93,6 +93,24 @@ class Storage:
                     reference TEXT PRIMARY KEY, symbol TEXT NOT NULL, executions TEXT NOT NULL,
                     fee_total TEXT, fees_complete INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS hsbc_session_logs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+                    client_time INTEGER,
+                    source TEXT NOT NULL DEFAULT 'extension',
+                    event TEXT NOT NULL,
+                    status TEXT,
+                    page TEXT,
+                    host TEXT,
+                    path TEXT,
+                    user_tab_count INTEGER,
+                    owned_tab_count INTEGER,
+                    diagnostic TEXT NOT NULL DEFAULT '',
+                    reason TEXT NOT NULL DEFAULT '',
+                    details_json TEXT NOT NULL DEFAULT '{}'
+                );
+                CREATE INDEX IF NOT EXISTS idx_hsbc_session_logs_created ON hsbc_session_logs(created_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_hsbc_session_logs_event ON hsbc_session_logs(event, created_at DESC);
             ''')
             # 旧预警默认保持普通通知，新增的询问行为由用户逐条开启。
             if 'ask_feedback' not in {row['name'] for row in db.execute('PRAGMA table_info(alerts)')}:
@@ -290,8 +308,67 @@ class Storage:
             ''', payload).fetchone()
             return PositionItem(**dict(row))
 
+    @staticmethod
+    def _parse_utc(value: str) -> datetime:
+        parsed = datetime.fromisoformat(value.replace('Z', '+00:00'))
+        return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+
+    def _reconcile_cleared_hsbc_positions(
+        self,
+        db: sqlite3.Connection,
+        *,
+        seen_symbols: set[str] | None = None,
+        latest_positions_sync: str | None = None,
+    ) -> list[str]:
+        """结合持仓缺席与成交订单归零双证据，将已清仓的 hsbc_sync 仓位归零并保留记录。"""
+        rows = db.execute(
+            "SELECT symbol, updated_at FROM positions WHERE source = 'hsbc_sync' AND shares > 0"
+        ).fetchall()
+        if not rows:
+            return []
+        sync_cutoff = self._parse_utc(latest_positions_sync) if latest_positions_sync else None
+        cleared_at = datetime.now(UTC).isoformat().replace('+00:00', 'Z')
+        cleared: list[str] = []
+        for row in rows:
+            symbol = str(row['symbol'])
+            if seen_symbols is not None:
+                if symbol in seen_symbols:
+                    continue
+            elif sync_cutoff is not None:
+                if self._parse_utc(str(row['updated_at'])) >= sync_cutoff:
+                    continue
+            else:
+                continue
+
+            orders = db.execute(
+                'SELECT side, executed_quantity FROM hsbc_orders WHERE symbol = ? AND executed_quantity > 0',
+                (symbol,),
+            ).fetchall()
+            if not orders or not any(order['side'] == 'SELL' for order in orders):
+                continue
+            net = sum(
+                Decimal(str(order['executed_quantity'])) if order['side'] == 'BUY'
+                else -Decimal(str(order['executed_quantity']))
+                for order in orders
+            )
+            if abs(net) <= Decimal('0.000001'):
+                db.execute(
+                    'UPDATE positions SET shares = 0, available_shares = 0, updated_at = ? WHERE symbol = ?',
+                    (cleared_at, symbol),
+                )
+                cleared.append(symbol)
+        return cleared
+
     def sync_positions(self, items: list[PositionUpsert], replace_all: bool = True) -> list[PositionItem]:
         with self.connect() as db:
+            now_dt = datetime.now(UTC)
+            prev_row = db.execute("SELECT synced_at FROM hsbc_sync_times WHERE kind = 'positions'").fetchone()
+            if prev_row and prev_row['synced_at']:
+                prev_dt = self._parse_utc(str(prev_row['synced_at']))
+                if now_dt <= prev_dt:
+                    now_dt = prev_dt + timedelta(microseconds=1)
+            now_str = now_dt.isoformat().replace('+00:00', 'Z')
+
             if replace_all:
                 keep = [item.symbol for item in items]
                 if keep:
@@ -303,18 +380,23 @@ class Storage:
                 available = item.shares if item.available_shares is None else item.available_shares
                 db.execute('''
                     INSERT INTO positions(symbol, shares, available_shares, avg_cost, source, note, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(symbol) DO UPDATE SET
                         shares = excluded.shares,
                         available_shares = excluded.available_shares,
                         avg_cost = excluded.avg_cost,
                         source = excluded.source,
                         note = excluded.note,
-                        updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
-                ''', (item.symbol, item.shares, available, item.avg_cost, item.source, item.note))
+                        updated_at = excluded.updated_at
+                ''', (item.symbol, item.shares, available, item.avg_cost, item.source, item.note, now_str))
             # 同步时间与数据写入同一事务，失败或手工编辑不会伪装为成功同步。
             if items and all(item.source == 'hsbc_sync' for item in items):
-                db.execute("INSERT INTO hsbc_sync_times(kind, synced_at) VALUES ('positions', ?) ON CONFLICT(kind) DO UPDATE SET synced_at=excluded.synced_at", (datetime.now(UTC).isoformat(),))
+                db.execute(
+                    "INSERT INTO hsbc_sync_times(kind, synced_at) VALUES ('positions', ?) ON CONFLICT(kind) DO UPDATE SET synced_at=excluded.synced_at",
+                    (now_str,),
+                )
+                if not replace_all:
+                    self._reconcile_cleared_hsbc_positions(db, seen_symbols={item.symbol for item in items})
             return [PositionItem(**dict(row)) for row in db.execute('SELECT * FROM positions ORDER BY symbol ASC')]
 
     def upsert_orders(self, orders: list[HsbcOrderInput]) -> dict[str, int]:
@@ -343,6 +425,9 @@ class Storage:
                 else:
                     unchanged += 1
             db.execute("INSERT INTO hsbc_sync_times(kind, synced_at) VALUES ('orders', ?) ON CONFLICT(kind) DO UPDATE SET synced_at=excluded.synced_at", (now,))
+            pos_sync_row = db.execute("SELECT synced_at FROM hsbc_sync_times WHERE kind = 'positions'").fetchone()
+            if pos_sync_row and pos_sync_row['synced_at']:
+                self._reconcile_cleared_hsbc_positions(db, latest_positions_sync=str(pos_sync_row['synced_at']))
         return {'inserted': inserted, 'updated': updated, 'unchanged': unchanged, 'total': len(orders)}
 
     def hsbc_sync_times(self) -> dict[str, str | None]:
@@ -419,3 +504,148 @@ class Storage:
     def delete_position(self, symbol: str) -> bool:
         with self.connect() as db:
             return db.execute('DELETE FROM positions WHERE symbol = ?', (symbol.strip().upper(),)).rowcount > 0
+
+    def append_hsbc_session_log(self, source: str, payload: dict[str, Any], max_rows: int = 5000) -> dict[str, Any]:
+        """写入汇丰会话/掉线日志并滚动保留最近 max_rows 条，便于关联排查掉线成因。"""
+        details: dict[str, Any] = {}
+        for key in ('dashboard', 'delayMs', 'promptKind', 'countdownSec', 'tabs', 'durationMs'):
+            value = payload.get(key)
+            if value is not None and value != []:
+                details[key] = value
+        created_at = datetime.now(UTC).strftime('%Y-%m-%dT%H:%M:%S.%f')[:-3] + 'Z'
+        with self.connect() as db:
+            row = db.execute(
+                '''INSERT INTO hsbc_session_logs(
+                    created_at, client_time, source, event, status, page, host, path,
+                    user_tab_count, owned_tab_count, diagnostic, reason, details_json
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *''',
+                (
+                    created_at,
+                    payload.get('time'),
+                    source,
+                    payload['event'],
+                    payload.get('status'),
+                    payload.get('page'),
+                    payload.get('host'),
+                    payload.get('path'),
+                    payload.get('userTabCount'),
+                    payload.get('ownedTabCount'),
+                    payload.get('diagnostic') or '',
+                    payload.get('reason') or '',
+                    json.dumps(details, ensure_ascii=False),
+                ),
+            ).fetchone()
+            if max_rows > 0:
+                db.execute(
+                    'DELETE FROM hsbc_session_logs WHERE id <= (SELECT MAX(id) - ? FROM hsbc_session_logs)',
+                    (max_rows,),
+                )
+        return self._session_log_row(row)
+
+    @staticmethod
+    def _session_log_row(row: sqlite3.Row) -> dict[str, Any]:
+        item = dict(row)
+        raw_details = item.pop('details_json', '{}')
+        try:
+            item['details'] = json.loads(raw_details) if raw_details else {}
+        except ValueError:
+            item['details'] = {}
+        return item
+
+    def list_hsbc_session_logs(
+        self, limit: int = 200, event: str | None = None, since: str | None = None
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if event:
+            clauses.append('event = ?')
+            params.append(event)
+        if since:
+            clauses.append('created_at >= ?')
+            params.append(since)
+        where = ' WHERE ' + ' AND '.join(clauses) if clauses else ''
+        params.append(max(1, min(1000, limit)))
+        with self.connect() as db:
+            rows = db.execute(
+                f'SELECT * FROM hsbc_session_logs{where} ORDER BY id DESC LIMIT ?',
+                params,
+            ).fetchall()
+        return [self._session_log_row(row) for row in rows]
+
+    def summarize_hsbc_session_logs(self, since: str | None = None) -> dict[str, Any]:
+        """汇总掉线事件分布及每次掉线前 5 分钟内的页面/续签/查询关联上下文。"""
+        disconnect_set = {
+            'session_expired', 'session_redirect_detected',
+            'background_check_failed', 'backend_extension_offline',
+        }
+        clauses: list[str] = []
+        params: list[Any] = []
+        if since:
+            clauses.append('created_at >= ?')
+            params.append(since)
+        where = ' WHERE ' + ' AND '.join(clauses) if clauses else ''
+        with self.connect() as db:
+            rows = db.execute(
+                f'SELECT * FROM hsbc_session_logs{where} ORDER BY id ASC',
+                params,
+            ).fetchall()
+        items = [self._session_log_row(row) for row in rows]
+        event_counts: dict[str, int] = {}
+        disconnect_by_reason: dict[str, int] = {}
+        disconnect_by_user_tab_count: dict[str, int] = {}
+        disconnect_indices: list[int] = []
+        for idx, item in enumerate(items):
+            ev = item['event']
+            event_counts[ev] = event_counts.get(ev, 0) + 1
+            if ev in disconnect_set:
+                disconnect_indices.append(idx)
+                reason_key = item['reason'] or item['diagnostic'] or ev
+                disconnect_by_reason[reason_key] = disconnect_by_reason.get(reason_key, 0) + 1
+                tab_key = 'unknown' if item['user_tab_count'] is None else str(item['user_tab_count'])
+                disconnect_by_user_tab_count[tab_key] = disconnect_by_user_tab_count.get(tab_key, 0) + 1
+
+        recent_disconnects: list[dict[str, Any]] = []
+        for idx in reversed(disconnect_indices[-20:]):
+            cur = items[idx]
+            cur_ts = datetime.fromisoformat(cur['created_at'].replace('Z', '+00:00')).timestamp()
+            preceding: list[dict[str, Any]] = []
+            for prev in items[max(0, idx - 50):idx]:
+                prev_ts = datetime.fromisoformat(prev['created_at'].replace('Z', '+00:00')).timestamp()
+                if 0 <= cur_ts - prev_ts <= 300:
+                    preceding.append({
+                        'event': prev['event'],
+                        'created_at': prev['created_at'],
+                        'source': prev['source'],
+                        'status': prev['status'],
+                        'page': prev['page'],
+                        'path': prev['path'],
+                        'user_tab_count': prev['user_tab_count'],
+                        'owned_tab_count': prev['owned_tab_count'],
+                        'diagnostic': prev['diagnostic'],
+                        'reason': prev['reason'],
+                    })
+            recent_disconnects.append({
+                'id': cur['id'],
+                'created_at': cur['created_at'],
+                'source': cur['source'],
+                'event': cur['event'],
+                'status': cur['status'],
+                'page': cur['page'],
+                'host': cur['host'],
+                'path': cur['path'],
+                'user_tab_count': cur['user_tab_count'],
+                'owned_tab_count': cur['owned_tab_count'],
+                'diagnostic': cur['diagnostic'],
+                'reason': cur['reason'],
+                'details': cur['details'],
+                'preceding_events': preceding[-10:],
+            })
+
+        return {
+            'total_events': len(items),
+            'event_counts': event_counts,
+            'disconnect_events': len(disconnect_indices),
+            'disconnect_by_reason': disconnect_by_reason,
+            'disconnect_by_user_tab_count': disconnect_by_user_tab_count,
+            'recent_disconnects': recent_disconnects,
+        }
