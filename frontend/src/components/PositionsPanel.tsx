@@ -181,8 +181,8 @@ function PositionSyncModal({ defaultSymbol, editing, close, onSaved }: ModalProp
     const sharesNum = Number(shares)
     const costNum = Number(avgCost)
     const availNum = available.trim() === '' ? sharesNum : Number(available)
-    if (!symbol.trim() || !(sharesNum > 0) || !(costNum > 0) || availNum < 0 || availNum > sharesNum) {
-      setError('请检查输入：股数与成本必须大于 0，且可交易股数不能大于总股数。')
+    if (!symbol.trim() || sharesNum < 0 || Number.isNaN(sharesNum) || costNum < 0 || Number.isNaN(costNum) || (sharesNum > 0 && !(costNum > 0)) || availNum < 0 || availNum > sharesNum) {
+      setError('请检查输入：股数不能为负，有持仓时均价必须大于 0，且可交易股数不能大于总股数。')
       return
     }
     setSaving(true); setError('')
@@ -272,10 +272,10 @@ function PositionSyncModal({ defaultSymbol, editing, close, onSaved }: ModalProp
       {tab === 'manual' && <form className="space-y-3" onSubmit={handleManualSubmit}>
         <div className="grid grid-cols-2 gap-3">
           <label className="field">股票代码<input required value={symbol} disabled={Boolean(editing)} onChange={e => setSymbol(e.target.value.toUpperCase())} placeholder="如 SNDK" /></label>
-          <label className="field">持仓均价（USD）<input required type="number" min="0.0001" step="any" value={avgCost} onChange={e => setAvgCost(e.target.value)} placeholder="如 89.56" /></label>
+          <label className="field">持仓均价（USD）<input required type="number" min="0" step="any" value={avgCost} onChange={e => setAvgCost(e.target.value)} placeholder="如 89.56" /></label>
         </div>
         <div className="grid grid-cols-2 gap-3">
-          <label className="field">总持仓股数<input required type="number" min="0.0001" step="any" value={shares} onChange={e => setShares(e.target.value)} placeholder="如 4" /></label>
+          <label className="field">总持仓股数<input required type="number" min="0" step="any" value={shares} onChange={e => setShares(e.target.value)} placeholder="如 4" /></label>
           <label className="field">可交易股数（留空同总股数）<input type="number" min="0" step="any" value={available} onChange={e => setAvailable(e.target.value)} placeholder="挂单冻结时填写剩余可卖数" /></label>
         </div>
         <label className="field">备注<input value={note} onChange={e => setNote(e.target.value)} placeholder="可选，如：挂单 2 股 @ 94.90" maxLength={500} /></label>
@@ -500,6 +500,7 @@ export default memo(function PositionsPanel({ positions, quotes, selected, selec
                   <div className="position-card-summary">
                     <div className="position-card-quantity">
                       <strong>{fmt(pos.shares, pos.shares % 1 === 0 ? 0 : 2)}</strong><span>股</span>
+                      {pos.shares === 0 && <span className="position-card-frozen" title="已清仓保留记录，可手动删除">已清仓</span>}
                       {frozen > 0 && <span className="position-card-frozen" title="挂单冻结股数"><Lock size={11} aria-hidden="true" /> 冻结 {fmt(frozen, frozen % 1 === 0 ? 0 : 2)} 股</span>}
                     </div>
                     <p className={`position-card-pnl ${trend(pnl)}`}><span>未变现盈亏</span> {signed(pnl)} ({signed(pnlPct, '%')})</p>

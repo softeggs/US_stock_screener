@@ -1,7 +1,29 @@
 const $ = selector => document.querySelector(selector)
 const labels = { connected: '汇丰已连接', expired: '会话已过期', unknown: '状态未知' }
 const diffLabels = { added: '新增', removed: '当前页面未显示', changed: '数量/成本有变化' }
-const logLabels = { monitor_started: '页面自动续签监测已启动', keepalive_detected: '检测到超时提示，已安排点击', keepalive_clicked: '已执行点击', keepalive_closed: '点击后按钮不再匹配（未验证续签）', keepalive_cancelled: '提示提前消失或变化，已取消点击', keepalive_changed: '点击前提示已变化，未点击', keepalive_click_failed: '点击执行失败', background_started: '已启动后台检查', background_stopped: '已停止后台检查', background_check_ok: '后台检查完成', background_check_failed: '后台检查失败并停止' }
+const logLabels = {
+  monitor_started: '页面自动续签监测已启动',
+  keepalive_detected: '检测到超时提示，已安排点击',
+  keepalive_clicked: '已执行点击',
+  keepalive_closed: '点击后按钮不再匹配（未验证续签）',
+  keepalive_cancelled: '提示提前消失或变化，已取消点击',
+  keepalive_changed: '点击前提示已变化，未点击',
+  keepalive_click_failed: '点击执行失败',
+  background_started: '已启动后台检查',
+  background_stopped: '已停止后台检查',
+  background_check_ok: '后台检查完成',
+  background_check_failed: '后台检查失败并停止',
+  execution_detail_failed: '成交详情读取失败',
+  status_changed: '连接状态变更',
+  session_redirect_detected: '检测到跳转登录/登出页',
+  session_expired: '汇丰会话已失效',
+  idle_tab_closed: '空闲收敛：已关闭多余汇丰页',
+  query_tab_opened: '已打开临时查询页',
+  query_tab_closed: '已关闭临时查询页',
+  tab_snapshot: '页面状态快照',
+  ws_connected: '本机服务工作通道已连接',
+  ws_disconnected: '本机服务工作通道断开',
+}
 Object.assign(logLabels, { keepalive_started: '自动续签计时已启动', keepalive_stopped: '自动续签已手动停止', keepalive_expired: '自动续签已达到时长上限' })
 for (const [mode, modeLabel] of [['auto', '自动'], ['manual', '手动']]) {
   for (const [kind, kindLabel] of [['holdings', '持仓'], ['orders', '订单']]) {
@@ -23,6 +45,7 @@ function render(state) {
   $('#connection').className = `pill ${status}`
   $('#last-checked').textContent = result?.checkedAt ? `最近检查 ${new Date(result.checkedAt).toLocaleString()}` : state.lastError || '尚未检查'
   $('#interval').value = String(state.intervalMinutes || 1)
+  $('#single-idle-session').checked = state.singleIdleSession !== false
   const pending = state.pending
   $('#diff-section').hidden = !pending
   $('#confirm').disabled = Boolean(pending && JSON.stringify(pending.positions) !== JSON.stringify(result?.positions))
@@ -81,11 +104,42 @@ async function refresh() {
   render(state || {})
   await refreshLogs()
   await refreshKeepalive()
+  await refreshIdleSessionStatus(state)
 }
+
+async function refreshIdleSessionStatus(state = displayedState) {
+  const enabled = state?.singleIdleSession !== false
+  try {
+    const tabs = await chrome.tabs.query({
+      url: [
+        'https://investments4.personal-banking.hsbc.com.hk/stb/*',
+        'https://www.hsbc.com.hk/zh-hk/online/*',
+        'https://www.hsbc.com.hk/zh-hk/auth/*',
+        'https://www.hsbc.com.hk/zh-hk/log-off/*',
+        'https://www.hsbc.com.hk/zh-hk/login/*',
+        'https://www.hsbc.com.hk/login*',
+      ],
+    })
+    const count = Array.isArray(tabs) ? tabs.length : 0
+    $('#idle-session-status').textContent = `当前汇丰标签页：${count} 个 · ${enabled ? '空闲收敛已开启（仅留 1 个主会话页）' : '空闲收敛已关闭'}`
+  } catch {
+    $('#idle-session-status').textContent = enabled ? '空闲收敛已开启（仅留 1 个主会话页）' : '空闲收敛已关闭'
+  }
+}
+
+$('#single-idle-session').addEventListener('change', async event => {
+  const enabled = Boolean(event.target.checked)
+  const result = await chrome.runtime.sendMessage({ type: 'SET_SINGLE_IDLE_SESSION', enabled })
+  if (!result?.ok) event.target.checked = !enabled
+  await refresh()
+})
 
 async function refreshKeepalive(updateSelection = true) {
   const { keepaliveHours = 1, keepaliveUntil = 0 } = await chrome.storage.local.get(['keepaliveHours', 'keepaliveUntil'])
-  if (updateSelection) $('#keepalive-hours').value = String(keepaliveHours)
+  if (updateSelection) {
+    const optionValues = [...$('#keepalive-hours').options].map(opt => opt.value)
+    $('#keepalive-hours').value = optionValues.includes(String(keepaliveHours)) ? String(keepaliveHours) : '1'
+  }
   const active = keepaliveUntil > Date.now()
   $('#keepalive-status').textContent = active ? `已启用，截止 ${new Date(keepaliveUntil).toLocaleString()}` : keepaliveUntil ? '已达到时长上限，请重新启动' : '自动续签已停止'
   $('#stop-keepalive').disabled = !active
@@ -103,20 +157,45 @@ $('#stop-keepalive').addEventListener('click', async () => {
 })
 setInterval(() => { void refreshKeepalive(false) }, 10000)
 
+function formatLogDetail(entry) {
+  const parts = []
+  if (entry.status) parts.push(`状态:${entry.status}`)
+  if (entry.page) parts.push(`页面:${entry.page}`)
+  if (entry.path) parts.push(entry.path)
+  if (Number.isInteger(entry.userTabCount) || Number.isInteger(entry.ownedTabCount)) {
+    parts.push(`页数:${entry.userTabCount ?? 0}+${entry.ownedTabCount ?? 0}`)
+  }
+  if (Number.isInteger(entry.countdownSec)) parts.push(`倒计时:${entry.countdownSec}s`)
+  if (Number.isInteger(entry.delayMs)) parts.push(`延迟:${(entry.delayMs / 1000).toFixed(2)}s`)
+  if (Number.isInteger(entry.durationMs)) parts.push(`耗时:${entry.durationMs}ms`)
+  if (entry.diagnostic) parts.push(`诊断:${entry.diagnostic}`)
+  if (entry.reason) parts.push(`原因:${entry.reason}`)
+  return parts.length ? `（${parts.join(' · ')}）` : ''
+}
+
 async function refreshLogs() {
   const { debugLogs = [] } = await chrome.storage.local.get(['debugLogs'])
   const list = $('#debug-logs')
   list.replaceChildren()
   for (const entry of [...debugLogs].reverse()) {
     const li = document.createElement('li')
-    const delay = Number.isInteger(entry.delayMs) ? `（延迟 ${(entry.delayMs / 1000).toFixed(2)} 秒）` : ''
-    li.textContent = `${new Date(entry.time).toLocaleString()} · ${entry.dashboard ? '网银主页 · ' : ''}${logLabels[entry.event] || '未知事件'}${delay}`
+    li.textContent = `${new Date(entry.time).toLocaleString()} · ${entry.dashboard ? '网银主页 · ' : ''}${logLabels[entry.event] || entry.event || '未知事件'}${formatLogDetail(entry)}`
     list.append(li)
   }
   $('#log-status').textContent = debugLogs.length ? `共 ${debugLogs.length} 条` : '暂无日志'
 }
 
 $('#refresh-logs').addEventListener('click', () => { void refreshLogs() })
+$('#export-logs').addEventListener('click', async () => {
+  const { debugLogs = [] } = await chrome.storage.local.get(['debugLogs'])
+  const blob = new Blob([JSON.stringify(debugLogs, null, 2)], { type: 'application/json' })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `hsbc-session-logs-${new Date().toISOString().replace(/[:.]/g, '-')}.json`
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+})
 $('#clear-logs').addEventListener('click', async () => {
   const result = await chrome.runtime.sendMessage({ type: 'CLEAR_DEBUG_LOGS' })
   await refreshLogs()

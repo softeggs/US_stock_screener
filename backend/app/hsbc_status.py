@@ -3,12 +3,68 @@ from threading import RLock
 from time import time
 from typing import Callable, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 HsbcConnectionState = Literal['connected', 'expired', 'unknown']
 HsbcPageState = Literal['holdings', 'login', 'other', 'unknown']
+HsbcLogPageState = Literal['holdings', 'orders', 'dashboard', 'login', 'other', 'unknown']
+HsbcTabKind = Literal['holdings', 'orders', 'trading', 'dashboard', 'online', 'login', 'other']
 STATUS_TTL_SECONDS = 180
+
+HSBC_SESSION_LOG_EVENTS: frozenset[str] = frozenset({
+    'monitor_started', 'keepalive_detected', 'keepalive_clicked', 'keepalive_closed',
+    'keepalive_cancelled', 'keepalive_changed', 'keepalive_click_failed',
+    'keepalive_started', 'keepalive_stopped', 'keepalive_expired',
+    'background_started', 'background_stopped', 'background_check_ok', 'background_check_failed',
+    'execution_detail_failed',
+    'auto_holdings_start', 'auto_holdings_ok', 'auto_holdings_incomplete', 'auto_holdings_failed',
+    'auto_orders_start', 'auto_orders_ok', 'auto_orders_incomplete', 'auto_orders_failed',
+    'manual_holdings_start', 'manual_holdings_ok', 'manual_holdings_incomplete', 'manual_holdings_failed',
+    'manual_orders_start', 'manual_orders_ok', 'manual_orders_incomplete', 'manual_orders_failed',
+    'status_changed', 'session_redirect_detected', 'session_expired', 'idle_tab_closed',
+    'query_tab_opened', 'query_tab_closed', 'tab_snapshot', 'ws_connected', 'ws_disconnected',
+    'backend_status_changed', 'backend_extension_offline', 'backend_extension_online',
+})
+
+
+class HsbcTabSummary(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+
+    kind: HsbcTabKind
+    host: str = Field(max_length=120)
+    path: str = Field(max_length=200)
+    active: bool = False
+    discarded: bool = False
+    owned: bool = False
+
+
+class HsbcSessionLogCreate(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+
+    time: int | None = Field(default=None, ge=0)
+    event: str
+    dashboard: bool | None = None
+    delayMs: int | None = Field(default=None, ge=0, le=20000)
+    status: HsbcConnectionState | None = None
+    page: HsbcLogPageState | None = None
+    host: str | None = Field(default=None, max_length=120)
+    path: str | None = Field(default=None, max_length=200)
+    promptKind: Literal['bank_countdown', 'investment_warning'] | None = None
+    countdownSec: int | None = Field(default=None, ge=0, le=3600)
+    userTabCount: int | None = Field(default=None, ge=0, le=100)
+    ownedTabCount: int | None = Field(default=None, ge=0, le=20)
+    tabs: list[HsbcTabSummary] = Field(default_factory=list, max_length=10)
+    diagnostic: str = Field(default='', max_length=160)
+    reason: str = Field(default='', max_length=160)
+    durationMs: int | None = Field(default=None, ge=0, le=3600000)
+
+    @field_validator('event')
+    @classmethod
+    def validate_event(cls, value: str) -> str:
+        if value not in HSBC_SESSION_LOG_EVENTS:
+            raise ValueError('未知的会话日志事件')
+        return value
 
 
 class HsbcStatusReport(BaseModel):

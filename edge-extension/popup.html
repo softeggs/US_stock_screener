@@ -11,14 +11,22 @@
     <header><strong>汇丰同步助手</strong><span id="connection" class="pill unknown">状态未知</span></header>
     <p id="last-checked" class="muted">尚未检查</p>
     <section>
-      <h2>自动续签</h2>
+      <h2>自动续签与会话保持</h2>
       <div class="settings">
         <label for="keepalive-hours">持续时长</label>
-        <select id="keepalive-hours"><option value="1">1 小时</option><option value="2">2 小时</option><option value="3">3 小时</option><option value="4">4 小时</option></select>
+        <select id="keepalive-hours"><option value="1">1 小时</option><option value="2">2 小时</option><option value="4">4 小时</option><option value="8">8 小时</option><option value="12">12 小时</option></select>
         <button id="start-keepalive">启动 / 重新计时</button>
         <button id="stop-keepalive">停止续签</button>
       </div>
       <p id="keepalive-status" class="muted" role="status">正在读取续签状态…</p>
+      <label class="checkbox-row">
+        <input id="single-idle-session" type="checkbox" checked>
+        <span>空闲时仅保持 1 个汇丰会话页（自动关闭多余后台页）</span>
+      </label>
+      <p id="idle-session-status" class="muted" role="status">正在检查汇丰标签页…</p>
+      <div class="tip" role="note">
+        <strong>防浏览器休眠设置建议：</strong>请在 Edge 打开 <code>edge://settings/system</code> →「永不使这些站点进入睡眠状态」，添加 <code>www.hsbc.com.hk</code> 与 <code>investments4.personal-banking.hsbc.com.hk</code>，避免后台页被冻结导致续签超时。
+      </div>
     </section>
     <div class="settings">
       <button id="start-background">启用后台检查</button>
@@ -55,10 +63,13 @@
       <p id="order-message" role="status" class="message"></p>
     </section>
     <section class="debug-tools">
-      <h2>调试日志</h2>
-      <p class="muted">仅保存在本机，最多 200 条；弹窗消失不代表银行已确认续签。</p>
-      <button id="refresh-logs">刷新日志</button>
-      <button id="clear-logs">清除日志</button>
+      <h2>调试与掉线日志</h2>
+      <p class="muted">本机保留最近 500 条并自动回调至本机服务日志库；弹窗消失不代表银行已确认续签。</p>
+      <div class="log-actions">
+        <button id="refresh-logs">刷新日志</button>
+        <button id="export-logs">导出 JSON</button>
+        <button id="clear-logs">清除日志</button>
+      </div>
       <p id="log-status" class="muted" role="status"></p>
       <ul id="debug-logs"></ul>
     </section>

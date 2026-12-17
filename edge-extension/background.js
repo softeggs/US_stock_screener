@@ -1,20 +1,31 @@
-function createRunner({ ensureTabs, refreshAndInspect, save }) {
+function createRunner(options) {
   let running = false
   return {
     async run() {
       if (running) return false
       running = true
       try {
-        const tabs = await ensureTabs()
-        const holdings = await refreshAndInspect(tabs.holdings, 'holdings')
+        if (typeof options.runHoldings === 'function' && typeof options.runOrders === 'function') {
+          const holdings = await options.runHoldings()
+          if (!holdings?.ok || (holdings.status && holdings.status !== 'connected')) {
+            const error = new Error(holdings?.diagnostic || '持仓页面检查失败')
+            if (holdings?.status === 'expired') error.code = 'session_expired'
+            throw error
+          }
+          const orders = await options.runOrders(holdings)
+          if (!orders) throw new Error('订单页面检查失败')
+          return true
+        }
+        const tabs = await options.ensureTabs()
+        const holdings = await options.refreshAndInspect(tabs.holdings, 'holdings')
         if (!holdings?.ok || (holdings.status && holdings.status !== 'connected')) {
           const error = new Error(holdings?.diagnostic || '持仓页面检查失败')
           if (holdings?.status === 'expired') error.code = 'session_expired'
           throw error
         }
-        const orders = await refreshAndInspect(tabs.orders, 'orders')
+        const orders = await options.refreshAndInspect(tabs.orders, 'orders')
         if (!orders) throw new Error('订单页面检查失败')
-        await save({ holdings, orders })
+        await options.save({ holdings, orders })
         return true
       } finally {
         running = false
@@ -189,4 +200,101 @@ function prepareHoldingsPreview(state, checked, computeDiff) {
   return { pending: pending || (diff.length ? { positions: checked.positions, diff, snapshotKey: key, checkedAt: checked.checkedAt, createdAt: Date.now() } : null), lastResult: checked, lastError: '' }
 }
 
-globalThis.HsbcBackground = { createRunner, ensureOwnedTabs, configureAlarm, refreshAndInspect, waitForReload, waitForPage, prepareOrderPreview, completeOrderDetails, prepareHoldingsPreview, inspectWhenReady, sendWhenReady, isSessionRedirect, navigationError }
+async function withOwnedTab(api, kind, { saveOwned = async () => {}, clearOwned = async () => {}, work, timeoutMs = 30000 }) {
+  const route = kind === 'holdings' ? 'portfolio' : 'order-status'
+  const targetUrl = BANK_BASE + route
+  const tab = await api.tabs.create({ url: targetUrl, active: false })
+  if (!Number.isInteger(tab?.id)) throw new Error('创建专用页面失败')
+  // 归属未能可靠记录时立即关闭刚创建的页面，避免遗留无法管理的标签页。
+  try { await saveOwned(tab.id) }
+  catch (error) {
+    await api.tabs.remove(tab.id).catch(() => undefined)
+    throw error
+  }
+  try {
+    await waitForPage(api, tab.id, timeoutMs)
+    const current = await api.tabs.get(tab.id)
+    if (current.url !== targetUrl) throw navigationError(current.url)
+    return await work(tab.id)
+  } finally {
+    // 单阶段查询结束后立即关闭临时页，避免空闲期保留多个汇丰会话页。
+    await api.tabs.remove(tab.id).catch(() => undefined)
+    await clearOwned(tab.id).catch(() => undefined)
+  }
+}
+
+function classifyHsbcUrl(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl)
+    if (parsed.protocol !== 'https:') return null
+    const host = parsed.hostname.toLowerCase()
+    if (host !== 'hsbc.com.hk' && !host.endsWith('.hsbc.com.hk')) return null
+    const path = parsed.pathname || '/'
+    let kind = 'other'
+    if (isSessionRedirect(rawUrl)) kind = 'login'
+    else if (host === 'investments4.personal-banking.hsbc.com.hk') {
+      if (/^\/stb\/zh-hk\/portfolio(?:\/|$)/i.test(path)) kind = 'holdings'
+      else if (/^\/stb\/zh-hk\/order-status(?:\/|$)/i.test(path)) kind = 'orders'
+      else if (/^\/stb(?:\/|$)/i.test(path)) kind = 'trading'
+    } else if (host === 'www.hsbc.com.hk') {
+      if (/^\/zh-hk\/online\/dashboard\/?$/i.test(path)) kind = 'dashboard'
+      else if (/^\/zh-hk\/online(?:\/|$)/i.test(path)) kind = 'online'
+    }
+    return { kind, host, path }
+  } catch { return null }
+}
+
+function summarizeHsbcTabs(tabs, ownedTabIds = []) {
+  const ownedSet = new Set(ownedTabIds.filter(Number.isInteger))
+  const items = []
+  let userTabCount = 0
+  let ownedTabCount = 0
+  for (const tab of Array.isArray(tabs) ? tabs : []) {
+    if (!Number.isInteger(tab?.id) || !tab.url) continue
+    const info = classifyHsbcUrl(tab.url)
+    if (!info) continue
+    const owned = ownedSet.has(tab.id)
+    if (owned) ownedTabCount++
+    else userTabCount++
+    if (items.length < 10) {
+      items.push({
+        kind: info.kind,
+        host: info.host,
+        path: info.path,
+        active: Boolean(tab.active),
+        discarded: Boolean(tab.discarded),
+        owned,
+      })
+    }
+  }
+  return { userTabCount, ownedTabCount, tabs: items }
+}
+
+function selectIdleKeepTab(tabs, { ownedTabIds = [], protectedTabIds = [] } = {}) {
+  const ownedSet = new Set(ownedTabIds.filter(Number.isInteger))
+  const protectedSet = new Set(protectedTabIds.filter(Number.isInteger))
+  const rankMap = { holdings: 50, orders: 40, trading: 30, dashboard: 20, online: 10 }
+  const candidates = []
+  for (const tab of Array.isArray(tabs) ? tabs : []) {
+    if (!Number.isInteger(tab?.id) || !tab.url) continue
+    if (ownedSet.has(tab.id) || protectedSet.has(tab.id)) continue
+    if (isSessionRedirect(tab.url)) continue
+    const info = classifyHsbcUrl(tab.url)
+    if (!info) continue
+    const isManagedBankPage = (info.host === 'investments4.personal-banking.hsbc.com.hk' && /^\/stb\/zh-hk\//i.test(info.path)) ||
+      (info.host === 'www.hsbc.com.hk' && /^\/zh-hk\/online\//i.test(info.path))
+    if (!isManagedBankPage) continue
+    const score = (tab.active ? 100 : 0) + (rankMap[info.kind] || 10)
+    candidates.push({ tab, info, score })
+  }
+  if (candidates.length <= 1) {
+    return { keepTab: candidates[0]?.tab || null, keepInfo: candidates[0]?.info || null, closeTabs: [] }
+  }
+  candidates.sort((a, b) => (b.score - a.score) || (b.tab.id - a.tab.id))
+  const keep = candidates[0]
+  // 绝不关闭当前激活页，避免打断用户正在进行的浏览或认证操作。
+  const closeTabs = candidates.slice(1).filter(item => item.tab.id !== keep.tab.id && !item.tab.active).map(item => ({ tab: item.tab, info: item.info }))
+  return { keepTab: keep.tab, keepInfo: keep.info, closeTabs }
+}
+
+globalThis.HsbcBackground = { createRunner, ensureOwnedTabs, withOwnedTab, configureAlarm, refreshAndInspect, waitForReload, waitForPage, prepareOrderPreview, completeOrderDetails, prepareHoldingsPreview, inspectWhenReady, sendWhenReady, isSessionRedirect, navigationError, classifyHsbcUrl, summarizeHsbcTabs, selectIdleKeepTab }

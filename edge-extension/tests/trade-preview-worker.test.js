@@ -74,3 +74,65 @@ test('自动确认授权需匹配标签页、订单状态和本次授权，并�
   assert.equal(status, 'ready')
   assert.equal((await authorize(sender)).ok, false)
 })
+
+test('交易提交收到回执后自动关闭临时交易页，仅有唯一汇丰页时保留', async () => {
+  const event = { addListener() {}, removeListener() {} }
+  let onMessage
+  const local = { keepaliveUntil: 0, singleIdleSession: true }
+  const session = { bankLoggedIn: true }
+  const storage = data => ({
+    get: async keys => Object.fromEntries(keys.filter(key => key in data).map(key => [key, data[key]])),
+    set: async values => Object.assign(data, values),
+    remove: async key => { delete data[key] },
+  })
+  const tabs = new Map([
+    [10, { id: 10, url: 'https://investments4.personal-banking.hsbc.com.hk/stb/zh-hk/portfolio', active: false, status: 'complete' }],
+  ])
+  const item = { id: 'b'.repeat(32), draft: { symbol: 'SNDK', side: 'BUY', price: '85', quantity: 2, expiry: null } }
+  let currentItem = item
+  const chrome = {
+    storage: { local: storage(local), session: storage(session), onChanged: event },
+    runtime: { id: 'extension', onInstalled: event, onStartup: event, onMessage: { addListener: fn => { onMessage = fn } } },
+    alarms: { clear: async () => {}, create: async () => {}, onAlarm: event },
+    notifications: { onClicked: event, create() {} }, action: { openPopup() {} },
+    scripting: { executeScript: async () => {} },
+    tabs: {
+      onUpdated: event,
+      query: async () => [...tabs.values()],
+      create: async ({ url }) => { const tab = { id: 20, url, active: false, status: 'complete' }; tabs.set(20, tab); return tab },
+      get: async id => tabs.get(id),
+      update: async (id, data) => { const tab = tabs.get(id); if (tab) Object.assign(tab, data) },
+      remove: async id => { tabs.delete(id) },
+      sendMessage: async () => ({ ok: true }),
+    },
+  }
+  const fetch = async url => ({ ok: true, json: async () => url.endsWith('/trade-preview-claim') ? currentItem : {} })
+  const context = vm.createContext({ chrome, fetch, URL, Date, setTimeout, clearTimeout, console })
+  for (const file of ['logic.js', 'background.js', 'debug-log.js', 'keepalive.js']) vm.runInContext(await readFile(new URL(`../${file}`, import.meta.url), 'utf8'), context)
+  context.importScripts = () => {}
+  vm.runInContext(await readFile(new URL('../service-worker.js', import.meta.url), 'utf8'), context)
+
+  // 1) 存在主会话页(10)时，预览期间(20)受保护，收到回执后自动关闭(20)并保留(10)
+  await vm.runInContext('claimTradePreview()', context)
+  assert.equal(tabs.has(20), true)
+  await vm.runInContext("enforceSingleIdleSession('before_receipt')", context)
+  assert.equal(tabs.has(20), true, '未完成交易前不得关闭预览页')
+
+  const trusted = { id: 'extension', tab: { id: 20 }, frameId: 0, url: 'https://investments4.personal-banking.hsbc.com.hk/stb/zh-hk/portfolio' }
+  const receipt = await new Promise(resolve => onMessage({ type: 'TRADE_RECEIPT', id: item.id, reference: 'P-185831' }, trusted, resolve))
+  assert.equal(receipt.ok, true)
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(tabs.has(20), false, '收到回执后应关闭交易临时页')
+  assert.equal(tabs.has(10), true, '原有主会话页应保留')
+  assert.equal(Boolean(session.tradePreviewTabs), false)
+  assert.ok(local.debugLogs.some(entry => entry.event === 'idle_tab_closed' && entry.reason === 'after_trade_receipt'))
+
+  // 2) 若交易页本身是唯一的汇丰页，收到回执后应保留该页作为唯一主会话页
+  tabs.delete(10)
+  currentItem = { id: 'c'.repeat(32), draft: { symbol: 'SNDK', side: 'BUY', price: '85', quantity: 2, expiry: null } }
+  await vm.runInContext('claimTradePreview()', context)
+  const soleReceipt = await new Promise(resolve => onMessage({ type: 'TRADE_RECEIPT', id: currentItem.id, reference: 'P-185832' }, trusted, resolve))
+  assert.equal(soleReceipt.ok, true)
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(tabs.has(20), true, '唯一汇丰页不得被关闭')
+})

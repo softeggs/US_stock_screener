@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints, field_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints, field_validator, model_validator
 from urllib.parse import urlsplit
 
 
@@ -208,9 +208,9 @@ NonNegativeFloat = Annotated[float, Field(ge=0, allow_inf_nan=False)]
 
 class PositionUpsert(BaseModel):
     symbol: Symbol
-    shares: PositivePrice
+    shares: NonNegativeFloat
     available_shares: NonNegativeFloat | None = None
-    avg_cost: PositivePrice
+    avg_cost: NonNegativeFloat
     source: PositionSource = 'manual'
     note: str = Field(default='', max_length=500)
 
@@ -225,12 +225,18 @@ class PositionUpsert(BaseModel):
             raise ValueError('可交易股数不能大于总持仓股数')
         return value
 
+    @model_validator(mode='after')
+    def check_positive_cost_for_active_shares(self) -> 'PositionUpsert':
+        if self.shares > 0 and self.avg_cost <= 0:
+            raise ValueError('持仓股数大于 0 时均价必须大于 0')
+        return self
+
 
 class PositionItem(BaseModel):
     symbol: Symbol
-    shares: PositivePrice
+    shares: NonNegativeFloat
     available_shares: NonNegativeFloat
-    avg_cost: PositivePrice
+    avg_cost: NonNegativeFloat
     source: PositionSource = 'manual'
     note: str = Field(default='', max_length=500)
     updated_at: datetime

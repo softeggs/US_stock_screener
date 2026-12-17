@@ -230,3 +230,68 @@ test('仅将汇丰官方登录或登出地址视为会话失效', () => {
   assert.equal(isSessionRedirect('https://www.hsbc.com.hk.evil.example/zh-hk/auth/'), false)
   assert.equal(isSessionRedirect('http://www.hsbc.com.hk/zh-hk/auth/'), false)
 })
+
+test('withOwnedTab 串行创建单页、不触发冗余 reload 且结束后立即关闭', async () => {
+  const events = []
+  let reloads = 0
+  const api = {
+    tabs: {
+      create: async ({ url, active }) => { events.push(['create', url, active]); return { id: 88 } },
+      get: async id => ({ id, status: 'complete', url: 'https://investments4.personal-banking.hsbc.com.hk/stb/zh-hk/portfolio' }),
+      reload: async () => { reloads++ },
+      remove: async id => { events.push(['remove', id]) },
+      onUpdated: { addListener: () => {}, removeListener: () => {} },
+    },
+  }
+  const res = await globalThis.HsbcBackground.withOwnedTab(api, 'holdings', {
+    saveOwned: async id => events.push(['saveOwned', id]),
+    clearOwned: async id => events.push(['clearOwned', id]),
+    work: async id => { events.push(['work', id]); return 'ok' },
+  })
+  assert.equal(res, 'ok')
+  assert.equal(reloads, 0)
+  assert.deepEqual(events, [
+    ['create', 'https://investments4.personal-banking.hsbc.com.hk/stb/zh-hk/portfolio', false],
+    ['saveOwned', 88],
+    ['work', 88],
+    ['remove', 88],
+    ['clearOwned', 88],
+  ])
+})
+
+test('withOwnedTab 即使工作异常也立即关闭临时页', async () => {
+  const events = []
+  const api = {
+    tabs: {
+      create: async () => ({ id: 99 }),
+      get: async () => ({ id: 99, status: 'complete', url: 'https://investments4.personal-banking.hsbc.com.hk/stb/zh-hk/order-status' }),
+      remove: async id => { events.push(['remove', id]) },
+      onUpdated: { addListener: () => {}, removeListener: () => {} },
+    },
+  }
+  await assert.rejects(globalThis.HsbcBackground.withOwnedTab(api, 'orders', {
+    saveOwned: async id => events.push(['save', id]),
+    clearOwned: async id => events.push(['clear', id]),
+    work: async () => { throw new Error('boom') },
+  }), /boom/)
+  assert.deepEqual(events, [['save', 99], ['remove', 99], ['clear', 99]])
+})
+
+test('selectIdleKeepTab 空闲时仅保留 1 个主会话页，保护激活页/预览页/登录页', () => {
+  const tabs = [
+    { id: 1, url: 'https://www.hsbc.com.hk/zh-hk/online/dashboard/', active: false },
+    { id: 2, url: 'https://investments4.personal-banking.hsbc.com.hk/stb/zh-hk/portfolio?secret=1', active: false },
+    { id: 3, url: 'https://investments4.personal-banking.hsbc.com.hk/stb/zh-hk/order-status', active: false },
+    { id: 4, url: 'https://investments4.personal-banking.hsbc.com.hk/stb/zh-hk/portfolio', active: true },
+    { id: 5, url: 'https://www.hsbc.com.hk/zh-hk/auth/', active: false },
+    { id: 6, url: 'https://investments4.personal-banking.hsbc.com.hk/stb/zh-hk/portfolio', active: false },
+  ]
+  const res = globalThis.HsbcBackground.selectIdleKeepTab(tabs, { ownedTabIds: [6], protectedTabIds: [3] })
+  assert.equal(res.keepTab.id, 4)
+  assert.deepEqual(res.closeTabs.map(item => item.tab.id), [2, 1])
+
+  const summary = globalThis.HsbcBackground.summarizeHsbcTabs(tabs, [6])
+  assert.equal(summary.userTabCount, 5)
+  assert.equal(summary.ownedTabCount, 1)
+  assert.equal(summary.tabs.every(t => !t.path.includes('secret=1')), true)
+})

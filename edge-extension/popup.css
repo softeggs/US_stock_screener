@@ -23,3 +23,9 @@ ul { padding-left: 18px; max-height: 160px; overflow: auto }
 footer { border-top: 1px solid #263449; padding-top: 9px }
 #debug-logs { max-height: 180px; padding-left: 0; list-style: none; color: #cbd5e1 }
 #debug-logs li { padding: 5px 0; border-bottom: 1px solid #263449; overflow-wrap: anywhere }
+.checkbox-row { display: flex; gap: 8px; align-items: center; margin: 8px 0 4px; font-size: 12px; cursor: pointer }
+.checkbox-row input { margin: 0 }
+.tip { margin-top: 8px; padding: 8px; border-radius: 8px; background: #132033; border: 1px solid #263449; color: #cbd5e1; font-size: 11px; line-height: 1.45 }
+.tip code { color: #7dd3fc; font-family: ui-monospace, SFMono-Regular, Menlo, monospace }
+.log-actions { display: flex; gap: 6px; margin-bottom: 6px }
+.log-actions button { flex: 1; padding: 6px }
