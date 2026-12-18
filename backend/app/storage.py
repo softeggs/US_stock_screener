@@ -9,9 +9,11 @@ from pathlib import Path
 from typing import Iterator
 
 from .schemas import (
-    AlertCreate, AlertEvent, AlertItem, PositionItem, PositionUpsert, QuoteData,
-    TradePlanCreate, TradePlanItem, WatchlistItem,
+    AlertCreate, AlertEvent, AlertItem, DefenseLineEvent, NotificationHistoryItem,
+    NotificationSettings, PositionItem, PositionUpsert, QuoteData,
+    TradePlanCreate, TradePlanItem, WatchlistItem, WatchRuleEvent,
 )
+from .watch_rules.base import WatchRuleConfig
 from .hsbc_orders import HsbcOrderInput, OrderItem, OrderSummary, classify_status
 from .hsbc_profit import ExecutionDetail, calculate_realized
 from decimal import Decimal
@@ -74,9 +76,33 @@ class Storage:
                     id TEXT PRIMARY KEY, event TEXT NOT NULL, route TEXT NOT NULL,
                     payload TEXT, created INTEGER NOT NULL, next_at INTEGER NOT NULL,
                     attempts INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT 'queued',
-                    message TEXT
+                    message TEXT,
+                    kind TEXT NOT NULL DEFAULT 'price_alert',
+                    symbol TEXT NOT NULL DEFAULT '',
+                    summary TEXT NOT NULL DEFAULT ''
                 );
                 CREATE INDEX IF NOT EXISTS relay_due ON relay_outbox(state, next_at);
+                CREATE TABLE IF NOT EXISTS notification_settings (
+                    key TEXT PRIMARY KEY,
+                    value_json TEXT NOT NULL,
+                    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+                );
+                CREATE TABLE IF NOT EXISTS watch_rule_configs (
+                    rule_id TEXT PRIMARY KEY, value_json TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS watch_rule_events (
+                    event_key TEXT PRIMARY KEY, rule_id TEXT NOT NULL, symbol TEXT NOT NULL,
+                    stage TEXT NOT NULL, fired_at INTEGER NOT NULL, value_json TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS watch_event_cooldown ON watch_rule_events(rule_id,symbol,stage,fired_at);
+                CREATE TABLE IF NOT EXISTS defense_alert_state (
+                    symbol TEXT NOT NULL,
+                    interval TEXT NOT NULL,
+                    event_type TEXT NOT NULL,
+                    last_sent_at INTEGER NOT NULL,
+                    last_status TEXT NOT NULL,
+                    PRIMARY KEY (symbol, interval, event_type)
+                );
                 CREATE TABLE IF NOT EXISTS relay_alert_replies (
                     request_id TEXT PRIMARY KEY, message_id TEXT NOT NULL, symbol TEXT NOT NULL,
                     created INTEGER NOT NULL, next_at INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'waiting',
@@ -115,6 +141,14 @@ class Storage:
             # 旧预警默认保持普通通知，新增的询问行为由用户逐条开启。
             if 'ask_feedback' not in {row['name'] for row in db.execute('PRAGMA table_info(alerts)')}:
                 db.execute('ALTER TABLE alerts ADD COLUMN ask_feedback INTEGER NOT NULL DEFAULT 0')
+            # 旧版 relay_outbox 自动补充通用通知元字段，兼容通知中心历史展示。
+            outbox_cols = {row['name'] for row in db.execute('PRAGMA table_info(relay_outbox)')}
+            if 'kind' not in outbox_cols:
+                db.execute("ALTER TABLE relay_outbox ADD COLUMN kind TEXT NOT NULL DEFAULT 'price_alert'")
+            if 'symbol' not in outbox_cols:
+                db.execute("ALTER TABLE relay_outbox ADD COLUMN symbol TEXT NOT NULL DEFAULT ''")
+            if 'summary' not in outbox_cols:
+                db.execute("ALTER TABLE relay_outbox ADD COLUMN summary TEXT NOT NULL DEFAULT ''")
             # 用户主动清空自选后不应被下一次启动重新填满。
             if db.execute('PRAGMA user_version').fetchone()[0] == 0:
                 db.executemany('INSERT OR IGNORE INTO watchlist VALUES (?)', [(s,) for s in DEFAULT_SYMBOLS])
@@ -193,8 +227,13 @@ class Storage:
                         # 将触发标记与待发通知一起提交，进程重启不会丢失已触发事件。
                         if relay_route is not None and quote.source != 'mock':
                             stamp = int(time())
-                            db.execute('INSERT INTO relay_outbox(id,event,route,created,next_at) VALUES (?,?,?,?,?)',
-                                       (f'alert-{uuid4()}', event.model_dump_json(), json.dumps(relay_route), stamp, stamp))
+                            op = '≥' if event.alert.condition == 'above' else '≤'
+                            summary = f'{event.alert.symbol} 价格预警：{quote.price:g} {op} {event.alert.target_price:g} USD'
+                            db.execute(
+                                'INSERT INTO relay_outbox(id,event,route,created,next_at,kind,symbol,summary) VALUES (?,?,?,?,?,?,?,?)',
+                                (f'alert-{uuid4()}', event.model_dump_json(), json.dumps(relay_route),
+                                 stamp, stamp, 'price_alert', event.alert.symbol, summary),
+                            )
         return events
 
     def relay_due(self, now: int) -> list[dict[str, Any]]:
@@ -259,6 +298,138 @@ class Storage:
             return {str(row['state']): int(row['total']) for row in db.execute(
                 'SELECT state,count(*) AS total FROM relay_outbox GROUP BY state'
             )}
+
+    def relay_history(self, limit: int = 50) -> list[NotificationHistoryItem]:
+        clamped = max(1, min(limit, 200))
+        with self.connect() as db:
+            rows = db.execute(
+                'SELECT id, kind, symbol, summary, state, attempts, message, created, next_at '
+                'FROM relay_outbox ORDER BY created DESC, id DESC LIMIT ?',
+                (clamped,),
+            ).fetchall()
+            return [NotificationHistoryItem(**dict(row)) for row in rows]
+
+    def watch_rule_config(self, rule_id: str) -> WatchRuleConfig | None:
+        with self.connect() as db:
+            row=db.execute('SELECT value_json FROM watch_rule_configs WHERE rule_id=?',(rule_id,)).fetchone()
+        return WatchRuleConfig.model_validate_json(row['value_json']) if row else None
+
+    def save_watch_rule_config(self, rule_id: str, config: WatchRuleConfig) -> None:
+        with self.connect() as db:
+            db.execute('INSERT INTO watch_rule_configs VALUES (?,?) ON CONFLICT(rule_id) DO UPDATE SET value_json=excluded.value_json',
+                       (rule_id,config.model_dump_json()))
+
+    def record_watch_rule_event(self, event: WatchRuleEvent, *, cooldown_minutes: int) -> bool:
+        hit=event.hit
+        stamp=int(event.triggered_at.timestamp())
+        with self.connect() as db:
+            # 单条写语句同时检查冷却条件与主键，避免并发扫描重复记录。
+            cur=db.execute('''INSERT OR IGNORE INTO watch_rule_events
+                SELECT ?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM watch_rule_events
+                WHERE rule_id=? AND symbol=? AND stage=? AND fired_at>?)''',
+                (event.event_key,hit.rule_id,hit.symbol,hit.stage,stamp,event.model_dump_json(),
+                 hit.rule_id,hit.symbol,hit.stage,stamp-cooldown_minutes*60))
+            return cur.rowcount==1
+
+    def watch_rule_events(self, limit: int=50, rule_id: str|None=None) -> list[WatchRuleEvent]:
+        with self.connect() as db:
+            rows=db.execute('SELECT value_json FROM watch_rule_events WHERE (? IS NULL OR rule_id=?) ORDER BY fired_at DESC,rowid DESC LIMIT ?',
+                            (rule_id,rule_id,limit)).fetchall()
+        return [WatchRuleEvent.model_validate_json(row['value_json']) for row in rows]
+
+    def notification_settings(self) -> NotificationSettings:
+        with self.connect() as db:
+            row = db.execute("SELECT value_json FROM notification_settings WHERE key = 'global'").fetchone()
+            if not row:
+                return NotificationSettings()
+            try:
+                return NotificationSettings.model_validate_json(row['value_json'])
+            except Exception:
+                return NotificationSettings()
+
+    def save_notification_settings(self, config: NotificationSettings) -> NotificationSettings:
+        now_iso = datetime.now(UTC).isoformat().replace('+00:00', 'Z')
+        payload = config.model_dump_json()
+        with self.connect() as db:
+            db.execute(
+                '''INSERT INTO notification_settings(key, value_json, updated_at) VALUES ('global', ?, ?)
+                   ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at''',
+                (payload, now_iso),
+            )
+        return config
+
+    def record_defense_event(
+        self,
+        event: DefenseLineEvent,
+        *,
+        cooldown_minutes: int,
+        relay_route: dict[str, Any] | None = None,
+        now_ts: int | None = None,
+    ) -> bool:
+        """按冷却窗口去重记录防线预警/报警，并在具备非模拟行情与通道时写入 relay_outbox。"""
+        stamp = int(time()) if now_ts is None else int(now_ts)
+        cooldown_sec = max(60, cooldown_minutes * 60)
+        ev = event.evaluation
+        labels = {
+            'PRE_BREAK_WHITE': '白线边界预警',
+            'BROKEN_WHITE': '跌破白线警戒',
+            'PRE_BREAK_YELLOW': '黄线边界预警',
+            'BROKEN_YELLOW': '跌破黄线走弱',
+        }
+        summary = f'{ev.symbol} ({ev.interval}) {labels[event.event_type]} · 现价 {ev.current_price:g} USD'
+        with self.connect() as db:
+            prev = db.execute(
+                'SELECT last_sent_at FROM defense_alert_state WHERE symbol=? AND interval=? AND event_type=?',
+                (ev.symbol, ev.interval, event.event_type),
+            ).fetchone()
+            if prev is not None and stamp - int(prev['last_sent_at']) < cooldown_sec:
+                return False
+            db.execute(
+                '''INSERT INTO defense_alert_state(symbol, interval, event_type, last_sent_at, last_status)
+                   VALUES (?, ?, ?, ?, ?)
+                   ON CONFLICT(symbol, interval, event_type) DO UPDATE SET
+                       last_sent_at = excluded.last_sent_at,
+                       last_status = excluded.last_status''',
+                (ev.symbol, ev.interval, event.event_type, stamp, ev.status),
+            )
+            # 模拟报价绝不触发公网推送，避免演示数据误报。
+            if relay_route is not None and ev.source != 'mock':
+                db.execute(
+                    'INSERT INTO relay_outbox(id,event,route,created,next_at,kind,symbol,summary) VALUES (?,?,?,?,?,?,?,?)',
+                    (f'defense-{uuid4()}', event.model_dump_json(), json.dumps(relay_route),
+                     stamp, stamp, 'defense_line', ev.symbol, summary),
+                )
+        return True
+
+    def record_sim_signal_event(
+        self,
+        *,
+        symbol: str,
+        side: str,
+        summary: str,
+        payload_dict: dict[str, Any],
+        relay_route: dict[str, Any] | None = None,
+        now_ts: int | None = None,
+    ) -> bool:
+        """记录实时模型模拟盘信号并在配置通知通道且非模拟行情时写入 relay_outbox。"""
+        if relay_route is None or payload_dict.get('source') == 'mock':
+            return False
+        stamp = int(time()) if now_ts is None else int(now_ts)
+        with self.connect() as db:
+            db.execute(
+                'INSERT INTO relay_outbox(id,event,route,created,next_at,kind,symbol,summary) VALUES (?,?,?,?,?,?,?,?)',
+                (
+                    f'sim-{uuid4()}',
+                    json.dumps(payload_dict, ensure_ascii=False),
+                    json.dumps(relay_route),
+                    stamp,
+                    stamp,
+                    'sim_signal',
+                    symbol,
+                    summary,
+                ),
+            )
+        return True
 
     def plans(self) -> list[TradePlanItem]:
         with self.connect() as db:

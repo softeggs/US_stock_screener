@@ -142,14 +142,14 @@ export const AlertsPanel = memo(function AlertsPanel({ symbol, alerts, add, rese
 }) {
   const [condition, setCondition] = useState<AlertDraft['condition']>('above')
   const [target, setTarget] = useState(''), [note, setNote] = useState(''), [busy, setBusy] = useState(false)
-  const [askFeedback, setAskFeedback] = useState(false)
+  const [askFeedback, setAskFeedback] = useState(true)
   return <section className="panel">
     <div className="panel-title"><Bell size={16} /> 价格预警 <span className="ml-auto font-mono text-xs text-sky-300">{symbol}</span></div>
     <form className="flex flex-wrap items-center gap-2 p-4" onSubmit={async event => {
       event.preventDefault(); if (busy) return
       setBusy(true)
       try { if (await add({ symbol, condition, target_price: Number(target), note, ask_feedback: askFeedback })) {
-        setTarget(''); setNote(''); setAskFeedback(false)
+        setTarget(''); setNote(''); setAskFeedback(true)
       } }
       finally { setBusy(false) }
     }}>
@@ -159,7 +159,7 @@ export const AlertsPanel = memo(function AlertsPanel({ symbol, alerts, add, rese
       <button disabled={busy} className="primary"><Plus size={14} /> 添加</button>
       <label className="flex w-full min-w-0 items-center gap-2 text-sm">
         <input type="checkbox" checked={askFeedback} onChange={event => setAskFeedback(event.target.checked)} />
-        触发后询问是否查看持仓或挂单
+        触发后附带选择反馈（按通知中心规则回传持仓 / 订单 / 知行双线图）
       </label>
     </form>
     {alerts.length === 0 && <p className="muted px-4 pb-4">此标的尚无预警。保持工作区连接以监测价格。</p>}

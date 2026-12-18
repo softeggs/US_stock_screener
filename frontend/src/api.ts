@@ -1,3 +1,6 @@
+import type { WatchRuleEvent } from './rules/types'
+export type { WatchRuleConfig, WatchRuleEvent, WatchRuleHit, WatchRuleItem, WatchRuleScanResult } from './rules/types'
+
 export type HsbcConnectionState = 'connected' | 'expired' | 'unknown'
 export interface HsbcStatus {
   status: HsbcConnectionState; page: 'holdings' | 'login' | 'other' | 'unknown';
@@ -33,7 +36,76 @@ export interface WatchlistItem { symbol: string }
 export interface AlertDraft { symbol: string; condition: 'above' | 'below'; target_price: number; note: string; ask_feedback?: boolean }
 export interface AlertItem extends AlertDraft { id: number; triggered: boolean; created_at: string }
 export interface AlertEvent { alert: AlertItem; quote: Quote }
-export interface QuoteUpdate { quotes: Quote[]; alerts: AlertEvent[] }
+export type DefenseInterval = '1d' | '1h'
+export type DefenseScope = 'positions' | 'positions_and_watchlist' | 'custom'
+export type DefenseStatus =
+  | 'ABOVE_BOTH'
+  | 'PRE_BREAK_WHITE'
+  | 'BROKEN_WHITE'
+  | 'PRE_BREAK_YELLOW'
+  | 'BROKEN_YELLOW'
+  | 'BEARISH_STRUCTURE'
+  | 'INSUFFICIENT_DATA'
+export type DefenseEventType = 'PRE_BREAK_WHITE' | 'BROKEN_WHITE' | 'PRE_BREAK_YELLOW' | 'BROKEN_YELLOW'
+export interface DefenseLineConfig {
+  enabled: boolean
+  scope: DefenseScope
+  custom_symbols: string[]
+  interval: DefenseInterval
+  warn_threshold_pct: number
+  cooldown_minutes: number
+  notify_pre_white: boolean
+  notify_break_white: boolean
+  notify_pre_yellow: boolean
+  notify_break_yellow: boolean
+  attach_chart: boolean
+}
+export type AlertFeedbackOptionId = 'positions' | 'orders' | 'defense_chart'
+export interface AlertFollowupConfig {
+  enabled: boolean
+  apply_to_all_price_alerts: boolean
+  apply_to_defense_lines: boolean
+  price_alert_options: AlertFeedbackOptionId[]
+  defense_line_options: AlertFeedbackOptionId[]
+  question_template: string
+}
+export interface NotificationSettings {
+  defense_lines: DefenseLineConfig
+  alert_followup: AlertFollowupConfig
+}
+export interface DefenseLineEvaluation {
+  symbol: string
+  interval: Interval
+  source: Source
+  status: DefenseStatus
+  current_price: number
+  white_line: number | null
+  yellow_line: number | null
+  white_break_price: number | null
+  yellow_break_price: number | null
+  dist_to_white_pct: number | null
+  dist_to_yellow_pct: number | null
+  bar_count: number
+  reasons: string[]
+  updated_at: string
+}
+export interface DefenseLineEvent {
+  event_type: DefenseEventType
+  evaluation: DefenseLineEvaluation
+  triggered_at: string
+}
+export interface NotificationHistoryItem {
+  id: string
+  kind: string
+  symbol: string
+  summary: string
+  state: string
+  attempts: number
+  message: string | null
+  created: number
+  next_at: number
+}
+export interface QuoteUpdate { quotes: Quote[]; alerts: AlertEvent[]; defense_events?: DefenseLineEvent[]; rule_events?: WatchRuleEvent[] }
 export interface PlanDraft {
   symbol: string; side: 'BUY' | 'SELL'; order_type: 'LIMIT' | 'MARKET'; price: number; shares: number;
   stop_loss: number | null; take_profit: number | null; note: string;
@@ -73,6 +145,113 @@ export interface HsbcOrder {
 export interface HsbcOrderSummary {
   symbol: string; side: 'BUY' | 'SELL'; order_count: number; ordered_amount: number | null;
   executed_amount: number | null; remaining_quantity: number;
+}
+
+// ---------------- 量化决策模型与模拟沙盒类型定义 ----------------
+export interface QuantSector {
+  id: string; label_cn: string; symbols: string[]
+}
+export interface QuantUniverse {
+  sectors: QuantSector[]
+  benchmarks: string[]
+  macro_indices: string[]
+  core_sync_symbols: string[]
+}
+export interface IndexQuoteTrend {
+  symbol: string; label: string; category: 'broad' | 'sector' | 'macro'
+  price: number; change_pct: number | null
+  trend_status: 'BULL' | 'NEUTRAL' | 'BEAR' | 'ELEVATED' | 'UNKNOWN'
+  dist_to_white_pct: number | null; dist_to_yellow_pct: number | null; source: string
+}
+export interface MarketRegimeSnapshot {
+  regime: 'BULL_TREND' | 'CHOPPY' | 'RISK_OFF'
+  regime_label_cn: string
+  allow_new_longs: boolean
+  position_scale: number
+  vix_level: number | null; vix_change_pct: number | null
+  tnx_level: number | null; tnx_change_pct: number | null
+  smh_vs_qqq_5d_pct: number | null; qqq_vs_spy_5d_pct: number | null
+  indices: IndexQuoteTrend[]
+  reasons: string[]
+  updated_at: string
+}
+export interface RuleSubScores {
+  trend: number; pattern: number; volume: number; macro: number; total: number
+}
+export interface ShapContribution {
+  feature: string; feature_cn: string; value: number | null; contribution: number
+}
+export interface DecisionExplanation {
+  strategy_id: string; strategy_name: string; regime_check: string
+  entry_conditions: string[]; exit_plan: Record<string, unknown>
+  sub_scores: RuleSubScores; summary_cn: string; shap_top5: ShapContribution[]
+}
+export interface ModelManifest {
+  version: string; name: string; model_type: 'rule_only' | 'lightgbm_meta' | 'deep_learning'
+  description: string; execution_interval: '5m' | '15m'; symbols: string[]
+  feature_names: string[]; enabled_strategies: string[]; prob_threshold: number
+  external_signal_weight: number; train_window: string; git_commit: string
+  train_end_date?: string; val_end_date?: string; holdout_start_date?: string; calibrated_threshold?: number | null
+  weight_filename: string | null; params: Record<string, unknown>; eval_summary: Record<string, unknown>
+  created_at: string
+}
+export interface BacktestMetrics {
+  total_return_pct: number; annualized_return_pct: number; sharpe_ratio: number
+  max_drawdown_pct: number; win_rate_pct: number; profit_factor: number
+  trade_count: number; closed_trade_count: number; final_equity: number; commission_total: number
+}
+export interface EquityPoint {
+  time: number; equity: number; return_pct: number; drawdown_pct: number; cash: number; position_count: number
+}
+export interface BenchmarkCurve {
+  symbol: string; points: Array<{ time: number; equity: number; return_pct: number }>; total_return_pct: number
+}
+export interface BacktestOrderRecord {
+  order_id: string; symbol: string; sector: string | null; side: 'BUY' | 'SELL'
+  signal_time: number; fill_time: number; fill_price: number; shares: number; notional: number
+  fee: number; realized_pnl: number | null; realized_pnl_pct: number | null
+  win_probability: number | null; exit_reason: string | null; explanation: DecisionExplanation
+}
+export interface BacktestRunResult {
+  run_id: string; model_version: string; model_name: string; symbols: string[]
+  initial_capital: number; start_date: string; end_date: string; execution_interval: '5m' | '15m'
+  pure_zero_fee: boolean; metrics: BacktestMetrics; equity_curve: EquityPoint[]
+  benchmarks: BenchmarkCurve[]; orders: BacktestOrderRecord[]; created_at: string
+}
+export interface BacktestRunSummary {
+  run_id: string; model_version: string; model_name: string; symbols: string[]
+  initial_capital: number; start_date: string; end_date: string; execution_interval: '5m' | '15m'
+  pure_zero_fee: boolean; metrics: BacktestMetrics; created_at: string
+}
+export interface LivePositionRecord {
+  symbol: string; sector: string | null; shares: number; avg_cost: number; current_price: number
+  market_value: number; unrealized_pnl: number; unrealized_pnl_pct: number
+  stop_loss_price: number; take_profit_price: number | null; dist_to_stop_pct: number
+  strategy_id: string; opened_at: number
+}
+export interface LiveOrderRecord {
+  order_id: string; session_id: string; symbol: string; side: 'BUY' | 'SELL'
+  fill_time: number; fill_price: number; shares: number; notional: number; fee: number
+  realized_pnl: number | null; exit_reason: string | null; win_probability: number | null
+  explanation: DecisionExplanation
+}
+export interface LiveSignalRecord {
+  signal_id: string; session_id: string; symbol: string; timestamp: number
+  action: 'BUY_EXECUTED' | 'SELL_EXECUTED' | 'WATCH' | 'REJECTED'
+  strategy_id: string; strategy_name: string; rule_score: number; win_probability: number | null
+  price: number; summary_cn: string; explanation: DecisionExplanation | null
+}
+export interface LivePortfolioSnapshot {
+  session_id: string; status: 'running' | 'paused'; model_version: string
+  execution_interval: '5m' | '15m'; notify_ras: boolean; pure_zero_fee: boolean; hsbc_isolated: boolean
+  initial_capital: number; cash: number; market_value: number; total_equity: number
+  total_pnl: number; total_pnl_pct: number; realized_pnl: number; unrealized_pnl: number
+  last_scan_at: string | null; symbols: string[]; positions: LivePositionRecord[]
+  recent_orders: LiveOrderRecord[]; recent_signals: LiveSignalRecord[]
+}
+export interface WarehouseCoverageItem {
+  symbol: string; interval: Interval; source: string; bar_count: number
+  min_date: string | null; max_date: string | null; updated_at: string
 }
 
 export async function api<T>(path: string, method = 'GET', body?: object, signal?: AbortSignal): Promise<T> {

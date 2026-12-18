@@ -20,7 +20,7 @@ ALPACA = 'https://data.alpaca.markets/v2/stocks'
 HEADERS = {'User-Agent': 'Mozilla/5.0 (compatible; USStockScreener/1.0)'}
 WINDOWS: dict[Interval, tuple[int, str, str]] = {
     '1m': (60, '1m', '5d'), '5m': (300, '5m', '5d'), '15m': (900, '15m', '1mo'),
-    '1h': (3600, '60m', '1mo'), '1d': (86400, '1d', '1y'),
+    '1h': (3600, '60m', '3mo'), '1d': (86400, '1d', '1y'),
 }
 ALPACA_BARS: dict[Interval, tuple[str, int]] = {
     '1m': ('1Min', 4), '5m': ('5Min', 10), '15m': ('15Min', 30),
@@ -50,8 +50,18 @@ def client(proxy_url: str) -> httpx.AsyncClient:
                              limits=httpx.Limits(max_connections=24, max_keepalive_connections=24, keepalive_expiry=30.0))
 
 
-async def chart(http: httpx.AsyncClient, symbol: str, interval: str, span: str) -> dict[str, Any]:
-    response = await http.get(f'{YAHOO}/v8/finance/chart/{symbol}', params={'interval': interval, 'range': span})
+async def chart(
+    http: httpx.AsyncClient,
+    symbol: str,
+    interval: str,
+    span: str,
+    *,
+    include_prepost: bool = False,
+) -> dict[str, Any]:
+    params: dict[str, str] = {'interval': interval, 'range': span}
+    if include_prepost:
+        params['includePrePost'] = 'true'
+    response = await http.get(f'{YAHOO}/v8/finance/chart/{symbol}', params=params)
     response.raise_for_status()
     result = response.json()['chart']['result'][0]
     if not isinstance(result, dict) or not isinstance(result.get('meta'), dict):
@@ -209,6 +219,57 @@ async def alpaca_snapshots(
             spread=round(ask - bid, 4) if bid and ask and ask >= bid > 0 else None,
         )
     return output
+
+
+async def alpaca_bars_range(
+    http: httpx.AsyncClient,
+    symbol: str,
+    interval: Interval,
+    key: str,
+    secret: str,
+    *,
+    start_dt: datetime | None = None,
+    end_dt: datetime | None = None,
+    max_pages: int = 20,
+) -> CandleSeries:
+    """支持时间区间与 next_page_token 分页拉取 Alpaca IEX 历史 K 线。"""
+    timeframe, days = ALPACA_BARS[interval]
+    start_str = (start_dt or (datetime.now(UTC) - timedelta(days=days))).astimezone(UTC).strftime('%Y-%m-%dT%H:%M:%SZ')
+    end_str = (end_dt or datetime.now(UTC)).astimezone(UTC).strftime('%Y-%m-%dT%H:%M:%SZ')
+    headers = {'APCA-API-KEY-ID': key, 'APCA-API-SECRET-KEY': secret}
+    bars_map: dict[int, Candle] = {}
+    page_token: str | None = None
+    for _ in range(max_pages):
+        params: dict[str, Any] = {
+            'timeframe': timeframe,
+            'start': start_str,
+            'end': end_str,
+            'limit': 10000,
+            'sort': 'asc',
+            'feed': 'iex',
+            'adjustment': 'split',
+        }
+        if page_token:
+            params['page_token'] = page_token
+        response = await http.get(f'{ALPACA}/{symbol}/bars', params=params, headers=headers)
+        response.raise_for_status()
+        payload = response.json()
+        for item in payload.get('bars') or []:
+            if not isinstance(item, dict):
+                continue
+            o, h, lo, c = number(item.get('o')), number(item.get('h')), number(item.get('l')), number(item.get('c'))
+            if o is None or h is None or lo is None or c is None:
+                continue
+            ts = int(_parse_iso_time(item.get('t'), 0).timestamp())
+            if ts <= 0:
+                continue
+            bars_map[ts] = Candle(time=ts, open=o, high=h, low=lo, close=c, volume=integer(item.get('v')))
+        page_token = payload.get('next_page_token')
+        if not page_token:
+            break
+    if not bars_map:
+        raise ValueError('Alpaca 未返回有效 K 线')
+    return CandleSeries(symbol=symbol, interval=interval, source='alpaca', candles=[bars_map[t] for t in sorted(bars_map)])
 
 
 async def alpaca_bars(http: httpx.AsyncClient, symbol: str, interval: Interval, key: str, secret: str) -> CandleSeries:
@@ -440,10 +501,13 @@ class MarketData:
 
     async def candles(self, symbol: str, interval: Interval, settings: AppSettings) -> CandleSeries:
         async def fetch() -> CandleSeries:
+            # 用请求开始时点表示最早可能取得的快照；缓存复用时不能刷新该时间。
+            observed_at = int(self.clock())
             http = self.http(settings.proxy_url)
             if self._has_alpaca(settings) and settings.data_source in ('auto', 'alpaca'):
                 try:
-                    return await alpaca_bars(http, symbol, interval, settings.alpaca_api_key, settings.alpaca_api_secret)
+                    result = await alpaca_bars(http, symbol, interval, settings.alpaca_api_key, settings.alpaca_api_secret)
+                    return result.model_copy(update={'observed_at_ts': observed_at})
                 except (httpx.HTTPError, ValueError, TypeError, KeyError) as exc:
                     logger.warning('Alpaca K线失败 %s/%s: %s: %s', symbol, interval, type(exc).__name__, exc)
                     if settings.data_source == 'alpaca':
@@ -459,7 +523,10 @@ class MarketData:
                     bars[stamp] = Candle(time=stamp, open=o, high=h, low=lo, close=c, volume=integer(v))
             if not bars:
                 raise ValueError('无有效 K 线')
-            return CandleSeries(symbol=symbol, interval=interval, source='yahoo', candles=[bars[t] for t in sorted(bars)])
+            return CandleSeries(
+                symbol=symbol, interval=interval, source='yahoo',
+                candles=[bars[t] for t in sorted(bars)], observed_at_ts=observed_at,
+            )
 
         def mock() -> CandleSeries:
             return CandleSeries(symbol=symbol, interval=interval, source='mock', candles=mock_candles(symbol, interval, int(self.clock())))

@@ -1,10 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AudioLines, BellRing, ExternalLink, Moon, Settings2, Sun, WandSparkles, X } from 'lucide-react'
-import { api, errorText, fmt, sourceNames, type AlertDraft, type AlertEvent, type AlertItem, type CandleSeries, type CrossPrediction, type Interval, type Plan, type Position, type Quote, type QuoteUpdate, type Settings, type WatchlistItem, type HsbcStatus } from './api'
+import { api, errorText, fmt, sourceNames, type AlertDraft, type AlertEvent, type AlertItem, type CandleSeries, type CrossPrediction, type DefenseLineEvaluation, type DefenseLineEvent, type Interval, type Plan, type Position, type Quote, type QuoteUpdate, type Settings, type WatchlistItem, type HsbcStatus } from './api'
 import { AlertsPanel, Snapshot, SourceBadge, Watchlist } from './components/MarketPanels'
 import SettingsModal from './components/SettingsModal'
 import ConfirmationDialog from './components/ConfirmationDialog'
+import GlassNavPill, { type AppPage } from './components/GlassNavPill'
+import NotificationsPage from './components/NotificationsPage'
+import ReviewPage from './components/ReviewPage'
+import RulesPage from './components/RulesPage'
+import type { WatchRuleEvent } from './rules/types'
 import StockChart from './components/StockChart'
+import StrategyPage from './components/StrategyPage'
 import TradingWorkspace, { openHsbc } from './components/TradingWorkspace'
 import HsbcConnectionStatus from './components/HsbcConnectionStatus'
 import OrdersPanel from './components/OrdersPanel'
@@ -18,6 +24,9 @@ const encoded = encodeURIComponent
 
 export default function App() {
   const desktop = Boolean(window.screenerDesktop)
+  const [activePage, setActivePage] = useState<AppPage>('terminal')
+  const [ruleEvents, setRuleEvents] = useState<WatchRuleEvent[]>([])
+  const [dismissedRule, setDismissedRule] = useState('')
   const [showConfirmation, setShowConfirmation] = useState(false)
   const [desktopTheme, setDesktopTheme] = useState<'dark' | 'light'>(() => {
     try { return localStorage.getItem('screener_desktop_theme') === 'light' ? 'light' : 'dark' } catch { return 'dark' }
@@ -36,9 +45,10 @@ export default function App() {
   const [indicators, setIndicators] = useState<string[]>(['MA5', 'MA20', '成交量', 'MACD'])
   const [candleCache, setCandleCache] = useState<Record<string, CandleSeries>>({}), [chartError, setChartError] = useState<{ key: string; message: string }>()
   const [prediction, setPrediction] = useState<CrossPrediction | null>(null)
+  const [defenseEval, setDefenseEval] = useState<DefenseLineEvaluation | null>(null)
   const [connected, setConnected] = useState(false), [toast, setToast] = useState(''), [bootError, setBootError] = useState(''), [reload, setReload] = useState(0)
   const [hsbcStatus, setHsbcStatus] = useState<HsbcStatus | null>(null), [hsbcStatusUnavailable, setHsbcStatusUnavailable] = useState(false)
-  const [hits, setHits] = useState<AlertEvent[]>([]), [sound, setSound] = useState(false), [switching, setSwitching] = useState(false)
+  const [hits, setHits] = useState<AlertEvent[]>([]), [defenseHits, setDefenseHits] = useState<DefenseLineEvent[]>([]), [sound, setSound] = useState(false), [switching, setSwitching] = useState(false)
   const toastTimer = useRef(0), lastWs = useRef(0), sourceMode = useRef(settings.data_source)
   const notify = useCallback((text: string) => {
     clearTimeout(toastTimer.current); setToast(text)
@@ -131,6 +141,12 @@ export default function App() {
           setAlerts(current => [...hitMap.values(), ...current.filter(alert => !hitMap.has(alert.id))])
           setHits(current => [...update.alerts, ...current].slice(0, 20)); chime('alert')
         }
+        if (update.rule_events?.length) {
+          setRuleEvents(current => [...(update.rule_events ?? []), ...current].slice(0, 50))
+        }
+        if (update.defense_events?.length) {
+          setDefenseHits(current => [...(update.defense_events ?? []), ...current].slice(0, 20)); chime('alert')
+        }
       }
       socket.onclose = () => {
         if (disposed) return
@@ -192,13 +208,15 @@ export default function App() {
     async function refresh() {
       try {
         const higherTf = interval === '1d' ? '' : '&higher_tf=1d'
-        const [next, signal] = await Promise.all([
+        const [next, signal, defense] = await Promise.all([
           api<CandleSeries>(`/candles/${encoded(selected)}?interval=${interval}`, 'GET', undefined, signalAbort),
           api<CrossPrediction>(`/signals/${encoded(selected)}?interval=${interval}${higherTf}`, 'GET', undefined, signalAbort).catch(() => null),
+          api<DefenseLineEvaluation>(`/defense-lines/${encoded(selected)}?interval=${interval}`, 'GET', undefined, signalAbort).catch(() => null),
         ])
         if (!signalAbort.aborted && sourceMode.current === data_source && candleKey(next) === key) {
           setCandleCache(current => mergeCandles(current, next, data_source))
           setPrediction(signal)
+          setDefenseEval(defense)
           setChartError(undefined)
         }
       } catch (error) { if (!signalAbort.aborted) setChartError({ key, message: errorText(error) }) }
@@ -297,11 +315,27 @@ export default function App() {
   const quote = quotes[selected]
   const { source } = quote ?? {}
   const latest = hits[0]
+  const latestDefense = defenseHits[0]
+  const latestRule = ruleEvents[0]
+  const ruleBannerKey = latestRule ? `${latestRule.hit.rule_id}:${latestRule.hit.symbol}:${latestRule.hit.closed_ts}:${latestRule.hit.stage}` : ''
+  const unreadNotifCount = hits.length + defenseHits.length
+  const jumpToSymbol = useCallback((sym: string) => {
+    setSelected(sym)
+    setActivePage('terminal')
+  }, [])
   return <div className="min-h-screen" data-scheme={settings.color_scheme} data-desktop-theme={desktop ? desktopTheme : undefined}>
     <header className="terminal-header">
-      <div className="flex items-center gap-2.5">
-        <img className="terminal-mark" src="/app-logo.png" width={36} height={36} alt="" />
-        <h1 className="text-sm font-semibold tracking-wide text-slate-100">美股看盘</h1>
+      <div className="flex items-center gap-3">
+        <GlassNavPill
+          active={activePage}
+          onChange={setActivePage}
+          badgeCount={unreadNotifCount}
+          onReservedClick={notify}
+        />
+        <div className="flex items-center gap-2">
+          <img className="terminal-mark" src="/app-logo.png" width={32} height={32} alt="" />
+          <h1 className="text-sm font-semibold tracking-wide text-slate-100">美股看盘</h1>
+        </div>
       </div>
       <div className="terminal-status"><SourceBadge source={source} /><span className="connection-status" title="WebSocket 连接状态"><i className={`h-1.5 w-1.5 rounded-full ${connected ? 'bg-[#30d158] shadow-[0_0_8px_rgba(48,209,88,0.7)]' : 'bg-slate-500'}`} />{connected ? '推送已连接' : '推送未连接'}</span><HsbcConnectionStatus status={hsbcStatus} unavailable={hsbcStatusUnavailable} /></div>
       <div className="terminal-actions">
@@ -313,7 +347,6 @@ export default function App() {
         <button className="button" disabled={!loaded || switching} onClick={() => void toggleColors()}>{settings.color_scheme === 'us' ? '美股 · 绿涨红跌' : 'A 股 · 红涨绿跌'}</button>
         <button className="hsbc" title={desktop ? "在 Chrome 打开汇丰网银" : "右半屏打开汇丰网银"} onClick={() => openHsbc(notify)}><ExternalLink size={14} /> 汇丰网银</button>
         <button className="button" disabled={!loaded || switching} onClick={() => setShowSettings(true)}><Settings2 size={15} /> 设置</button>
-        <button className="button" disabled={!loaded || switching} onClick={() => setShowConfirmation(true)}>通知确认</button>
         <a className="button" href="?motion#spotlight" aria-label="动效演示" title="动效演示"><WandSparkles size={15} /></a>
       </div>
     </header>
@@ -324,20 +357,51 @@ export default function App() {
       </span>
       <button className="icon" onClick={() => setHits(current => current.slice(1))} aria-label="关闭当前预警横幅"><X size={17} /></button>
     </div>}
+    {!latest && latestDefense && <div role="alert" className="apple-alert-banner">
+      <span className="terminal-alert-entry flex min-w-0 flex-1 items-center gap-2.5" key={`${latestDefense.evaluation.symbol}-${latestDefense.triggered_at}`}>
+        <BellRing size={17} className="shrink-0 text-sky-300" />
+        <span className="break-words min-w-0">{latestDefense.evaluation.symbol} 知行双线提醒：{latestDefense.evaluation.reasons[0] ?? latestDefense.event_type}{defenseHits.length > 1 && `（另有 ${defenseHits.length - 1} 条）`}</span>
+      </span>
+      <button className="icon" onClick={() => setDefenseHits(current => current.slice(1))} aria-label="关闭当前防线提醒横幅"><X size={17} /></button>
+    </div>}
+    {activePage === 'terminal' && latestRule && dismissedRule !== ruleBannerKey && <div role="status" className="apple-alert-banner">
+      <button type="button" className="button" onClick={() => jumpToSymbol(latestRule.hit.symbol)}>{latestRule.hit.symbol}</button>
+      <span className="min-w-0 flex-1 break-words">{latestRule.hit.title} · 仅观察{latestRule.hit.risk_valid === false ? ' · 参考风险超界' : ''}</span>
+      <button type="button" className="button" onClick={() => setActivePage('rules')}>规则详情</button>
+      <button type="button" className="icon" aria-label="关闭当前规则提示" onClick={() => setDismissedRule(ruleBannerKey)}><X size={17} /></button>
+    </div>}
     {!loaded ? <div className="p-6 text-sm text-slate-300">{bootError ? <><p role="alert">无法连接本地服务：{bootError}</p><button className="button mt-3" onClick={() => setReload(current => current + 1)}>重试</button></> : '正在连接本地看盘服务…'}</div> :
-      <main className="workspace mx-auto grid max-w-[1920px] gap-4 p-4">
-        <div className="sidebar min-w-0">
-          <Watchlist items={items} selected={selected} quotes={quotes} select={setSelected} add={addSymbol} remove={removeSymbol} />
-          <PendingOrdersCard />
-          <div className="sidebar-alerts"><AlertsPanel key={selected} symbol={selected} alerts={selectedAlerts} add={addAlert} reset={resetAlert} remove={removeAlert} /></div>
-        </div>
-        <div className="market min-w-0">
-          <Snapshot quote={quote} loading={loadingQuoteSymbol === selected} symbol={selected} timeZone={settings.time_zone} prediction={prediction} />
-          <StockChart series={candleCache[key] ?? null} interval={interval} setInterval={setInterval} scheme={settings.color_scheme} theme={desktop ? desktopTheme : undefined} timeZone={settings.time_zone} triggerPrice={prediction && (prediction.signal_type === 'PRE_GOLDEN_CROSS' || prediction.signal_type === 'PRE_DEATH_CROSS') ? prediction.trigger_price : null} costPrice={selectedPosition && selectedPosition.shares > 0 ? selectedPosition.avg_cost : null} onIndicatorsChange={setIndicators} error={chartError?.key === key ? chartError.message : ''} />
-          <OrdersPanel />
-        </div>
-        <TradingWorkspace symbol={selected} quotes={quotes} positions={positions} selectSymbol={setSelected} onPositionsChange={handlePositionsChange} onRefreshPositions={refreshPositions} plans={plans} notify={notify} remove={removePlan} />
-      </main>}
+      activePage === 'notifications' ? (
+        <NotificationsPage
+          alerts={alerts}
+          addAlert={addAlert}
+          resetAlert={resetAlert}
+          removeAlert={removeAlert}
+          onSelectSymbol={jumpToSymbol}
+          onOpenConfirmation={() => setShowConfirmation(true)}
+          notify={notify}
+        />
+      ) : activePage === 'rules' ? (
+        <RulesPage events={ruleEvents} onSelect={jumpToSymbol} />
+      ) : activePage === 'strategy' ? (
+        <StrategyPage notify={notify} />
+      ) : activePage === 'review' ? (
+        <ReviewPage theme={desktop ? desktopTheme : 'dark'} notify={notify} />
+      ) : (
+        <main className="workspace mx-auto grid max-w-[1920px] gap-4 p-4">
+          <div className="sidebar min-w-0">
+            <Watchlist items={items} selected={selected} quotes={quotes} select={setSelected} add={addSymbol} remove={removeSymbol} />
+            <PendingOrdersCard />
+            <div className="sidebar-alerts"><AlertsPanel key={selected} symbol={selected} alerts={selectedAlerts} add={addAlert} reset={resetAlert} remove={removeAlert} /></div>
+          </div>
+          <div className="market min-w-0">
+            <Snapshot quote={quote} loading={loadingQuoteSymbol === selected} symbol={selected} timeZone={settings.time_zone} prediction={prediction} />
+            <StockChart series={candleCache[key] ?? null} interval={interval} setInterval={setInterval} scheme={settings.color_scheme} theme={desktop ? desktopTheme : undefined} timeZone={settings.time_zone} triggerPrice={prediction && (prediction.signal_type === 'PRE_GOLDEN_CROSS' || prediction.signal_type === 'PRE_DEATH_CROSS') ? prediction.trigger_price : null} costPrice={selectedPosition && selectedPosition.shares > 0 ? selectedPosition.avg_cost : null} defenseEval={defenseEval} onIndicatorsChange={setIndicators} error={chartError?.key === key ? chartError.message : ''} />
+            <OrdersPanel />
+          </div>
+          <TradingWorkspace symbol={selected} quotes={quotes} positions={positions} selectSymbol={setSelected} onPositionsChange={handlePositionsChange} onRefreshPositions={refreshPositions} plans={plans} notify={notify} remove={removePlan} />
+        </main>
+      )}
     {showSettings && <SettingsModal settings={settings} close={closeSettings} save={saveSettings} />}
     {showConfirmation && <ConfirmationDialog close={() => setShowConfirmation(false)} />}
     {toast && <div role="status" className="apple-toast">{toast}</div>}

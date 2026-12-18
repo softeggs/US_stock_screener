@@ -1,19 +1,22 @@
 import { memo, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
 import { ColorType, CrosshairMode, LineStyle, createChart, type IChartApi, type IPriceLine, type LogicalRange, type MouseEventParams, type Time, type UTCTimestamp } from 'lightweight-charts'
 import { ChartCandlestick } from 'lucide-react'
-import { fmt, sourceNames, timeZones, type Candle, type CandleSeries, type Interval, type Settings, type TimeZoneMode } from '../api'
-import { calcBOLL, calcMACD, calcRSI, calcSMA } from '../utils/indicators'
+import { fmt, sourceNames, timeZones, type Candle, type CandleSeries, type DefenseLineEvaluation, type Interval, type Settings, type TimeZoneMode } from '../api'
+import { calcBOLL, calcDefenseLines, calcMACD, calcRSI, calcSMA, classifyDefenseLabel } from '../utils/indicators'
 import { candleKey, incrementalStart } from '../utils/marketUpdates'
 
 const periods = [5, 10, 20, 60] as const
 const maColors = ['#fbbf24', '#a78bfa', '#38bdf8', '#fb923c']
 const intervals: Interval[] = ['1m', '5m', '15m', '1h', '1d']
 const groups = [
-  { label: '叠加', items: ['MA5', 'MA10', 'MA20', 'MA60', 'BOLL'] },
+  { label: '叠加', items: ['MA5', 'MA10', 'MA20', 'MA60', 'BOLL', '知行双线'] },
   { label: '量能 / 副图', items: ['成交量', 'MACD', 'RSI'] },
 ] as const
 type Toggle = (typeof groups)[number]['items'][number]
-const maColorMap: Partial<Record<Toggle, string>> = Object.fromEntries(periods.map((p, i) => [`MA${p}` as Toggle, maColors[i]]))
+const maColorMap: Partial<Record<Toggle, string>> = {
+  ...Object.fromEntries(periods.map((p, i) => [`MA${p}` as Toggle, maColors[i]])),
+  知行双线: '#facc15',
+}
 type PaneKind = 'price' | 'macd' | 'rsi'
 const toggleLabels: Partial<Record<Toggle, string>> = { BOLL: 'BOLL(20,2)', MACD: 'MACD(12,26,9)', RSI: 'RSI(14)' }
 const empty: Candle[] = []
@@ -32,58 +35,213 @@ interface Props {
   scheme: Settings['color_scheme']; timeZone?: TimeZoneMode; triggerPrice?: number | null;
   theme?: 'dark' | 'light';
   costPrice?: number | null;
+  defenseEval?: DefenseLineEvaluation | null;
   onIndicatorsChange?: (items: string[]) => void; error: string;
 }
 
+interface HoverState {
+  time?: number
+  x?: number
+  y?: number
+  pinned?: number
+}
+
 function createHoverStore() {
-  let time: number | undefined, pending: number | undefined, frame = 0
+  let state: HoverState = {}, pending: HoverState = {}, frame = 0
   const listeners = new Set<() => void>()
-  function publish(value?: number) {
-    if (time === value) return
-    time = value
+  function publish(next: HoverState) {
+    if (state.time === next.time && state.x === next.x && state.y === next.y && state.pinned === next.pinned) return
+    state = next
     listeners.forEach(listener => listener())
   }
   return {
-    get: () => time,
+    get: () => state,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener) } },
-    move(value?: number) {
-      pending = value
-      if (frame || time === value) return
+    move(time?: number, x?: number, y?: number) {
+      pending = { ...state, time, x, y }
+      if (frame) return
       frame = requestAnimationFrame(() => { frame = 0; publish(pending) })
     },
-    reset() { cancelAnimationFrame(frame); frame = 0; publish(undefined) },
+    togglePin(time?: number, x?: number, y?: number) {
+      cancelAnimationFrame(frame); frame = 0
+      if (time == null) {
+        publish({ ...state, pinned: undefined })
+        return
+      }
+      const nextPinned = state.pinned === time ? undefined : time
+      publish({ time, x: x ?? state.x, y: y ?? state.y, pinned: nextPinned })
+    },
+    clearPin() {
+      cancelAnimationFrame(frame); frame = 0
+      publish({ ...state, pinned: undefined })
+    },
+    reset() { cancelAnimationFrame(frame); frame = 0; publish({}) },
   }
 }
 
 type HoverStore = ReturnType<typeof createHoverStore>
 
+function formatBarStamp(time: number, interval: Interval, timeZone: TimeZoneMode, source?: CandleSeries['source']) {
+  if (interval === '1d') {
+    return source === 'mock'
+      ? new Date(time * 1000).toISOString().slice(0, 10)
+      : chartDates[timeZone].format(time * 1000)
+  }
+  return chartTimes[timeZone].format(time * 1000)
+}
+
 function chartValues(candles: Candle[], shown: ReadonlySet<Toggle>) {
   return {
     sma: periods.map(period => new Map(shown.has(`MA${period}`) ? calcSMA(candles, period).map(p => [p.time, p.value]) : [])),
     boll: new Map(shown.has('BOLL') ? calcBOLL(candles).map(p => [p.time, p]) : []),
+    defense: new Map(shown.has('知行双线') ? calcDefenseLines(candles).map(p => [p.time, p]) : []),
     macd: new Map(shown.has('MACD') ? calcMACD(candles).map(p => [p.time, p]) : []),
     rsi: new Map(shown.has('RSI') ? calcRSI(candles).map(p => [p.time, p.value]) : []),
   }
 }
 
 type Values = ReturnType<typeof chartValues>
-const ChartReadout = memo(function ChartReadout({ lookup, latest, shown, values, hover }: {
-  lookup: Map<number, Candle>; latest?: Candle; shown: ReadonlySet<Toggle>; values: Values; hover: HoverStore;
+const ChartReadout = memo(function ChartReadout({ lookup, prevLookup, latest, shown, values, hover, theme, defenseEval, interval, timeZone, source }: {
+  lookup: Map<number, Candle>; prevLookup: Map<number, Candle>; latest?: Candle; shown: ReadonlySet<Toggle>; values: Values; hover: HoverStore;
+  theme?: 'dark' | 'light'; defenseEval?: DefenseLineEvaluation | null; interval: Interval; timeZone: TimeZoneMode; source?: CandleSeries['source'];
 }) {
-  const time = useSyncExternalStore(hover.subscribe, hover.get)
-  const bar = (time == null ? undefined : lookup.get(time)) ?? latest
+  const hoverState = useSyncExternalStore(hover.subscribe, hover.get)
+  const activeTime = hoverState.pinned ?? hoverState.time
+  const bar = (activeTime == null ? undefined : lookup.get(activeTime)) ?? latest
+  const prevBar = bar ? prevLookup.get(bar.time) : undefined
+  const refClose = prevBar?.close ?? bar?.open
+  const change = bar && refClose ? bar.close - refClose : null
+  const changePct = change != null && refClose ? (change / refClose) * 100 : null
   const boll = bar && values.boll.get(bar.time), macd = bar && values.macd.get(bar.time)
+  const defense = bar && values.defense.get(bar.time)
+  const defenseBadge = bar ? classifyDefenseLabel(bar.close, defense?.white, defense?.yellow) : null
+  const whiteTextColor = theme === 'light' ? '#0f172a' : '#f8fafc'
+  const yellowTextColor = theme === 'light' ? '#b45309' : '#facc15'
+  const barStamp = bar ? formatBarStamp(bar.time, interval, timeZone, source) : null
   return <div className="chart-readout">
-    <div className="chart-readout-row">{bar ? [
-      ['O', fmt(bar.open)], ['H', fmt(bar.high)], ['L', fmt(bar.low)], ['C', fmt(bar.close)], ['V', fmt(bar.volume, 0)],
-    ].map(([label, value]) => <span key={label}><b>{label}</b> {value}</span>) : <span>OHLCV —</span>}</div>
+    <div className="chart-readout-row">{bar ? <>
+      <span className="font-mono text-sky-300">{barStamp}{hoverState.pinned != null ? ' · 已锁定' : ''}</span>
+      {[['O', fmt(bar.open)], ['H', fmt(bar.high)], ['L', fmt(bar.low)], ['C', fmt(bar.close)], ['V', fmt(bar.volume, 0)]].map(([label, value]) => <span key={label}><b>{label}</b> {value}</span>)}
+      {change != null && changePct != null && (
+        <span className={change >= 0 ? 'rise' : 'fall'}>
+          {change >= 0 ? '+' : ''}{fmt(change)} ({changePct >= 0 ? '+' : ''}{changePct.toFixed(2)}%)
+        </span>
+      )}
+    </> : <span>OHLCV —</span>}</div>
     <div className="chart-readout-row chart-indicator-values" hidden={shown.size === 0 || (shown.size === 1 && shown.has('成交量'))}>
       {periods.map((period, i) => shown.has(`MA${period}`) && <span key={period} style={{ color: maColors[i] }}>MA{period} {fmt(bar && values.sma[i].get(bar.time))}</span>)}
       {shown.has('BOLL') && <span>BOLL 上 {fmt(boll?.upper)} / 中 {fmt(boll?.middle)} / 下 {fmt(boll?.lower)}</span>}
+      {shown.has('知行双线') && <span className="inline-flex flex-wrap items-center gap-2">
+        <span style={{ color: whiteTextColor }}>白线(短) {fmt(defense?.white)}</span>
+        <span style={{ color: yellowTextColor }}>黄线(中) {fmt(defense?.yellow)}</span>
+        {defenseBadge && <span className={`font-semibold ${defenseBadge.tone}`}>[{defenseBadge.label}]</span>}
+        {defenseEval && defenseEval.white_break_price != null && defenseEval.yellow_break_price != null && (
+          <span className="text-slate-400">
+            最新边界 白 {fmt(defenseEval.white_break_price)} ({defenseEval.dist_to_white_pct != null ? `${defenseEval.dist_to_white_pct > 0 ? '+' : ''}${defenseEval.dist_to_white_pct.toFixed(2)}%` : '—'}) · 黄 {fmt(defenseEval.yellow_break_price)} ({defenseEval.dist_to_yellow_pct != null ? `${defenseEval.dist_to_yellow_pct > 0 ? '+' : ''}${defenseEval.dist_to_yellow_pct.toFixed(2)}%` : '—'})
+          </span>
+        )}
+      </span>}
       {shown.has('MACD') && <span>DIF {fmt(macd?.dif, 3)} · DEA {fmt(macd?.dea, 3)} · 柱 {fmt(macd?.histogram, 3)}</span>}
       {shown.has('RSI') && <span>RSI {fmt(bar && values.rsi.get(bar.time))}</span>}
     </div>
   </div>
+})
+
+const BarInspectorTooltip = memo(function BarInspectorTooltip({
+  lookup, prevLookup, shown, values, hover, interval, timeZone, source, containerRef,
+}: {
+  lookup: Map<number, Candle>; prevLookup: Map<number, Candle>; shown: ReadonlySet<Toggle>;
+  values: Values; hover: HoverStore; interval: Interval; timeZone: TimeZoneMode;
+  source?: CandleSeries['source']; containerRef: RefObject<HTMLDivElement>;
+}) {
+  const hoverState = useSyncExternalStore(hover.subscribe, hover.get)
+  const activeTime = hoverState.pinned ?? hoverState.time
+  if (activeTime == null) return null
+  const bar = lookup.get(activeTime)
+  if (!bar) return null
+
+  const prevBar = prevLookup.get(bar.time)
+  const refClose = prevBar?.close ?? bar.open
+  const change = refClose ? bar.close - refClose : 0
+  const changePct = refClose ? (change / refClose) * 100 : 0
+  const ampPct = bar.low > 0 ? ((bar.high - bar.low) / bar.low) * 100 : 0
+  const defense = shown.has('知行双线') ? values.defense.get(bar.time) : undefined
+  const defenseBadge = defense ? classifyDefenseLabel(bar.close, defense.white, defense.yellow) : null
+  const whiteDiff = defense?.white != null ? bar.close - defense.white : null
+  const whitePct = whiteDiff != null && defense?.white ? (whiteDiff / defense.white) * 100 : null
+  const yellowDiff = defense?.yellow != null ? bar.close - defense.yellow : null
+  const yellowPct = yellowDiff != null && defense?.yellow ? (yellowDiff / defense.yellow) * 100 : null
+
+  // 检测盘中下影线回踩防线但收盘收回的实战形态
+  let wickHint = ''
+  if (defense?.white != null && defense?.yellow != null && defense.white >= defense.yellow) {
+    if (bar.low < defense.yellow && bar.close >= defense.yellow) wickHint = '盘中刺破黄线，收盘收回'
+    else if (bar.low < defense.white && bar.close >= defense.white) wickHint = '盘中回踩白线，收盘守住'
+  }
+
+  const width = containerRef.current?.clientWidth ?? 700
+  const rawX = hoverState.x ?? 16
+  const placeLeft = rawX > width * 0.56
+  const left = placeLeft ? Math.max(12, rawX - 252) : Math.min(width - 252, rawX + 16)
+  const top = Math.max(10, Math.min((hoverState.y ?? 14) + 10, 140))
+
+  return (
+    <div
+      className="chart-bar-tooltip"
+      style={{ left, top, pointerEvents: hoverState.pinned != null ? 'auto' : 'none' }}
+    >
+      <div className="mb-1.5 flex items-center justify-between gap-2 border-b border-white/10 pb-1">
+        <span className="font-mono text-[11px] font-semibold text-sky-300">
+          {formatBarStamp(bar.time, interval, timeZone, source)}
+        </span>
+        {hoverState.pinned != null ? (
+          <button
+            type="button"
+            className="rounded px-1.5 py-0.5 text-[10px] text-amber-300 hover:bg-white/10"
+            onClick={() => hover.clearPin()}
+          >
+            已锁定 · 取消
+          </button>
+        ) : (
+          <span className="text-[10px] text-slate-400">点击柱子可锁定</span>
+        )}
+      </div>
+
+      <div className="grid grid-cols-2 gap-x-3 gap-y-0.5 font-mono text-[11px]">
+        <span className="text-slate-400">开 <b className="text-slate-100">{fmt(bar.open)}</b></span>
+        <span className="text-slate-400">收 <b className="text-slate-100">{fmt(bar.close)}</b></span>
+        <span className="text-slate-400">高 <b className="text-slate-100">{fmt(bar.high)}</b></span>
+        <span className="text-slate-400">低 <b className="text-slate-100">{fmt(bar.low)}</b></span>
+        <span className={change >= 0 ? 'rise' : 'fall'}>
+          涨跌 {change >= 0 ? '+' : ''}{changePct.toFixed(2)}%
+        </span>
+        <span className="text-slate-300">振幅 {ampPct.toFixed(2)}%</span>
+        <span className="col-span-2 text-slate-400">量 <b className="text-slate-200">{fmt(bar.volume, 0)}</b></span>
+      </div>
+
+      {shown.has('知行双线') && (
+        <div className="mt-1.5 space-y-1 border-t border-white/10 pt-1.5 text-[11px]">
+          <div className="flex items-center justify-between">
+            <span className="font-medium text-slate-300">知行双线关系</span>
+            {defenseBadge && <span className={`font-semibold ${defenseBadge.tone}`}>{defenseBadge.label}</span>}
+          </div>
+          <div className="flex items-center justify-between font-mono">
+            <span className="text-slate-200">白线 {fmt(defense?.white)}</span>
+            <span className={whiteDiff == null ? 'text-slate-400' : whiteDiff >= 0 ? 'text-emerald-300' : 'text-rose-300'}>
+              {whiteDiff != null && whitePct != null ? `${whiteDiff >= 0 ? '+' : ''}${fmt(whiteDiff)} (${whitePct >= 0 ? '+' : ''}${whitePct.toFixed(2)}%)` : '—'}
+            </span>
+          </div>
+          <div className="flex items-center justify-between font-mono">
+            <span className="text-amber-300">黄线 {fmt(defense?.yellow)}</span>
+            <span className={yellowDiff == null ? 'text-slate-400' : yellowDiff >= 0 ? 'text-emerald-300' : 'text-rose-300'}>
+              {yellowDiff != null && yellowPct != null ? `${yellowDiff >= 0 ? '+' : ''}${fmt(yellowDiff)} (${yellowPct >= 0 ? '+' : ''}${yellowPct.toFixed(2)}%)` : '—'}
+            </span>
+          </div>
+          {wickHint && <p className="text-[10.5px] font-medium text-sky-300">• {wickHint}</p>}
+        </div>
+      )}
+    </div>
+  )
 })
 
 type Colors = { up: string; down: string }
@@ -109,11 +267,11 @@ function bind<T extends ReturnType<Point>>(series: { setData(data: T[]): void; u
 }
 
 const indicatorOptions = { priceLineVisible: false, lastValueVisible: false } as const
-function createBindings(chart: IChartApi, kind: PaneKind, shown: ReadonlySet<Toggle>) {
+function createBindings(chart: IChartApi, kind: PaneKind, shown: ReadonlySet<Toggle>, theme?: 'dark' | 'light') {
   const factories = new Map<string, () => Binding>()
-  function line(id: string, color: string, get: (values: Values, time: number) => number | undefined, rsi = false) {
+  function line(id: string, color: string, get: (values: Values, time: number) => number | undefined, rsi = false, lineWidth: 1 | 2 = 1) {
     factories.set(id, () => {
-      const api = chart.addLineSeries({ ...indicatorOptions, color, lineWidth: 1 })
+      const api = chart.addLineSeries({ ...indicatorOptions, color, lineWidth })
       if (rsi) {
         api.applyOptions({ autoscaleInfoProvider: () => ({ priceRange: { minValue: 0, maxValue: 100 } }) })
         for (const level of [30, 70]) api.createPriceLine({ price: level, color: '#64748b', lineStyle: LineStyle.Dashed, lineWidth: 1, axisLabelVisible: true })
@@ -159,6 +317,13 @@ function createBindings(chart: IChartApi, kind: PaneKind, shown: ReadonlySet<Tog
     periods.forEach((period, i) => { if (shown.has(`MA${period}`)) line(`MA${period}`, maColors[i], (values, time) => values.sma[i].get(time)) })
     if (shown.has('BOLL')) {
       for (const band of ['upper', 'middle', 'lower'] as const) line(band, band === 'middle' ? '#93c5fd' : '#818cf8', (values, time) => values.boll.get(time)?.[band])
+    }
+    if (shown.has('知行双线')) {
+      const suffix = theme === 'light' ? 'light' : 'dark'
+      const whiteColor = theme === 'light' ? '#0f172a' : '#f8fafc'
+      const yellowColor = theme === 'light' ? '#d97706' : '#facc15'
+      line(`defense_white_${suffix}`, whiteColor, (values, time) => values.defense.get(time)?.white, false, 2)
+      line(`defense_yellow_${suffix}`, yellowColor, (values, time) => values.defense.get(time)?.yellow, false, 2)
     }
     if (shown.has('成交量')) factories.set('volume', () => {
       const api = chart.addHistogramSeries({ ...indicatorOptions, priceFormat: { type: 'volume' }, priceScaleId: '' })
@@ -211,9 +376,17 @@ function useChartPane(ref: RefObject<HTMLDivElement>, visible: boolean, kind: Pa
       if (!range || (expected && sameRange(range, expected))) return
       panes.forEach(other => { if (other !== pane) setRange(other, range) })
     }
-    const onCrosshair = (event: MouseEventParams) => hover.move(typeof event.time === 'number' ? event.time : undefined)
+    const onCrosshair = (event: MouseEventParams) => {
+      if (typeof event.time === 'number') hover.move(event.time, event.point?.x, event.point?.y)
+      else hover.move(undefined, undefined, undefined)
+    }
+    const onClick = (event: MouseEventParams) => {
+      if (kind !== 'price') return
+      hover.togglePin(typeof event.time === 'number' ? event.time : undefined, event.point?.x, event.point?.y)
+    }
     timeScale.subscribeVisibleLogicalRangeChange(onRange)
     chart.subscribeCrosshairMove(onCrosshair)
+    chart.subscribeClick(onClick)
     const observer = new ResizeObserver(() => {
       if (node.clientWidth && node.clientHeight) chart.resize(node.clientWidth, node.clientHeight)
     })
@@ -222,6 +395,7 @@ function useChartPane(ref: RefObject<HTMLDivElement>, visible: boolean, kind: Pa
       observer.disconnect()
       timeScale.unsubscribeVisibleLogicalRangeChange(onRange)
       chart.unsubscribeCrosshairMove(onCrosshair)
+      chart.unsubscribeClick(onClick)
       panes.delete(kind)
       chart.remove()
       hover.reset()
@@ -250,7 +424,7 @@ function initialRange(length: number): LogicalRange {
   return { from: Math.max(0, length - 100), to: length + 2 } as LogicalRange
 }
 
-export default memo(function StockChart({ series, interval, setInterval, scheme, theme, timeZone = 'et', triggerPrice, costPrice, onIndicatorsChange, error }: Props) {
+export default memo(function StockChart({ series, interval, setInterval, scheme, theme, timeZone = 'et', triggerPrice, costPrice, defenseEval, onIndicatorsChange, error }: Props) {
   const [shown, setShown] = useState<ReadonlySet<Toggle>>(() => new Set(['MA5', 'MA20', '成交量', 'MACD']))
   const [hover] = useState(createHoverStore)
   const [levelPositions, setLevelPositions] = useState<{ cost: number | null; trigger: number | null }>({ cost: null, trigger: null })
@@ -261,6 +435,11 @@ export default memo(function StockChart({ series, interval, setInterval, scheme,
   const source = series?.source
   const key = series ? `${candleKey(series)}/${source}` : ''
   const lookup = useMemo(() => new Map(candles.map(bar => [bar.time, bar])), [candles])
+  const prevLookup = useMemo(() => {
+    const map = new Map<number, Candle>()
+    for (let i = 1; i < candles.length; i++) map.set(candles[i].time, candles[i - 1])
+    return map
+  }, [candles])
   const values = useMemo(() => chartValues(candles, shown), [candles, shown])
   // 隐藏的副图宽度为零，提前同步其时间轴会把主图压缩到右侧。
   const showMACD = candles.length > 0 && shown.has('MACD'), showRSI = candles.length > 0 && shown.has('RSI')
@@ -312,7 +491,7 @@ export default memo(function StockChart({ series, interval, setInterval, scheme,
         })
         pane.axis = axisKey
       }
-      const factories = createBindings(pane.chart, kind, shown)
+      const factories = createBindings(pane.chart, kind, shown, theme)
       pane.bindings.forEach((binding, id) => {
         if (!factories.has(id)) { binding.remove(); pane.bindings.delete(id) }
       })
@@ -339,7 +518,7 @@ export default memo(function StockChart({ series, interval, setInterval, scheme,
     panes.get('price')?.bindings.get('price')?.setTrigger?.(visibleTrigger)
     panes.get('price')?.bindings.get('price')?.setCost?.(visibleCost)
     previous.current = { key, candles, scheme }
-  }, [candles, costPrice, hover, interval, key, panes, scheme, showMACD, showRSI, shown, source, timeZone, triggerPrice, values])
+  }, [candles, costPrice, hover, interval, key, panes, scheme, showMACD, showRSI, shown, source, theme, timeZone, triggerPrice, values])
 
   useLayoutEffect(() => {
     const node = main.current
@@ -405,10 +584,23 @@ export default memo(function StockChart({ series, interval, setInterval, scheme,
         })}
       </div>)}
     </div>
-    <ChartReadout lookup={lookup} latest={candles.at(-1)} shown={shown} values={values} hover={hover} />
+    <ChartReadout lookup={lookup} prevLookup={prevLookup} latest={candles.at(-1)} shown={shown} values={values} hover={hover} theme={theme} defenseEval={defenseEval} interval={interval} timeZone={timeZone} source={source} />
     {error && <div className="chart-error">K 线请求失败：{error}</div>}
     <div className="relative">
       <div ref={main} className={`chart-main chart-with-labels ${candles.length ? '' : 'invisible'}`} />
+      {candles.length > 0 && (
+        <BarInspectorTooltip
+          lookup={lookup}
+          prevLookup={prevLookup}
+          shown={shown}
+          values={values}
+          hover={hover}
+          interval={interval}
+          timeZone={timeZone}
+          source={source}
+          containerRef={main}
+        />
+      )}
       <div className="chart-level-rail" aria-label="价格线说明">
         {levelPositions.cost != null && <span className="chart-level-label cost" style={{ top: levelPositions.cost }}>持仓成本</span>}
         {levelPositions.trigger != null && <span className="chart-level-label trigger" style={{ top: levelPositions.trigger }}>临界交叉</span>}

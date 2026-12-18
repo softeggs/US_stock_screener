@@ -69,15 +69,28 @@ async def screener_get_full_analysis(
 
 @mcp.tool(
     name='screener_get_candles_and_indicators',
-    description='展开指定股票和周期（1m/5m/15m/1h/1d）的详细 K 线 OHLCV 与逐根技术指标（MA5/10/20/60、MACD、RSI14、BOLL、ATR14）。不传 symbol 或 interval 时自动使用用户当前页面设置。',
+    description='展开指定股票和周期（1m/5m/15m/1h/1d）的详细 K 线 OHLCV 与逐根技术指标（MA5/10/20/60、知行白/黄线、MACD、RSI14、BOLL、ATR14），支持时间区间与分页查询。',
     annotations=READONLY_ANNOTATIONS,
 )
 async def screener_get_candles_and_indicators(
     symbol: str | None = None,
     interval: str | None = None,
     limit: int = 30,
+    start_time: int | None = None,
+    end_time: int | None = None,
+    cursor: int | None = None,
 ) -> dict[str, Any]:
-    return await _get('/api/mcp/candles-detail', {'symbol': symbol, 'interval': interval, 'limit': limit})
+    return await _get(
+        '/api/mcp/candles-detail',
+        {
+            'symbol': symbol,
+            'interval': interval,
+            'limit': limit,
+            'start_time': start_time,
+            'end_time': end_time,
+            'cursor': cursor,
+        },
+    )
 
 
 @mcp.tool(
@@ -120,6 +133,128 @@ async def screener_list_watchlist_overview() -> dict[str, Any]:
 )
 async def screener_get_hsbc_connection_status() -> dict[str, Any]:
     return await _get('/api/hsbc/status')
+
+
+@mcp.tool(
+    name='screener_get_positions',
+    description='获取用户已同步的全部美股持仓明细（含股数、挂单冻结数、成本均价、实时市值、未变现盈亏及仓位占比）与账户总盈亏汇总。',
+    annotations=READONLY_ANNOTATIONS,
+)
+async def screener_get_positions() -> dict[str, Any]:
+    return await _get('/api/mcp/positions')
+
+
+@mcp.tool(
+    name='screener_get_defense_lines',
+    description='计算指定标的与周期的知行双线（白线双层EMA10 + 黄线四均线）当前位置、破位临界价与防守状态。',
+    annotations=READONLY_ANNOTATIONS,
+)
+async def screener_get_defense_lines(symbol: str | None = None, interval: str | None = None) -> dict[str, Any]:
+    return await _get('/api/mcp/defense-lines', {'symbol': symbol, 'interval': interval})
+
+
+@mcp.tool(
+    name='screener_scan_defense_lines',
+    description='批量扫描自选股与持仓标的的知行双线防守状态。',
+    annotations=READONLY_ANNOTATIONS,
+)
+async def screener_scan_defense_lines(interval: str | None = None) -> dict[str, Any]:
+    return await _get('/api/mcp/defense-lines/scan', {'interval': interval})
+
+
+@mcp.tool(name='screener_list_watch_rules', description='列出本地看盘提示规则及配置。', annotations=READONLY_ANNOTATIONS)
+async def screener_list_watch_rules() -> dict[str, Any]:
+    return await _get('/api/mcp/watch-rules')
+
+
+@mcp.tool(name='screener_scan_watch_rules', description='试扫指定规则或当前启用规则；不保存触发、不发送通知。', annotations=READONLY_ANNOTATIONS)
+async def screener_scan_watch_rules(rule_id: str | None = None, symbol: str | None = None) -> dict[str, Any]:
+    return await _get('/api/mcp/watch-rules/scan', {'rule_id':rule_id,'symbol':symbol})
+
+
+@mcp.tool(
+    name='screener_get_orders',
+    description='查询本地已同步的汇丰订单列表（支持按状态分类、股票代码、买卖方向过滤）。',
+    annotations=READONLY_ANNOTATIONS,
+)
+async def screener_get_orders(
+    category: str | None = None,
+    symbol: str | None = None,
+    side: str | None = None,
+) -> dict[str, Any]:
+    return await _get('/api/mcp/orders', {'category': category, 'symbol': symbol, 'side': side})
+
+
+@mcp.tool(
+    name='screener_get_realized_profit',
+    description='查询基于已同步成交明细核算的已实现盈亏汇总。',
+    annotations=READONLY_ANNOTATIONS,
+)
+async def screener_get_realized_profit() -> dict[str, Any]:
+    return await _get('/api/mcp/orders/profit')
+
+
+@mcp.tool(
+    name='screener_get_notifications_history',
+    description='查询近期价格预警、知行双线及模型模拟盘通知发送历史记录。',
+    annotations=READONLY_ANNOTATIONS,
+)
+async def screener_get_notifications_history(limit: int = 50) -> dict[str, Any]:
+    return await _get('/api/mcp/notifications/history', {'limit': limit})
+
+
+@mcp.tool(
+    name='screener_get_market_regime',
+    description='获取三层大盘宏观温度快照（宽基 SPY/QQQ/IWM + 行业 SMH/SOXX/XLK + 宏观 ^VIX/^TNX/UUP 及门控状态）。',
+    annotations=READONLY_ANNOTATIONS,
+)
+async def screener_get_market_regime() -> dict[str, Any]:
+    return await _get('/api/mcp/quant/market-regime')
+
+
+@mcp.tool(
+    name='screener_list_models',
+    description='列出全部已归档的交易决策模型版本（含纯白盒规则基线与 LightGBM 模型参数及评估摘要）。',
+    annotations=READONLY_ANNOTATIONS,
+)
+async def screener_list_models() -> dict[str, Any]:
+    return await _get('/api/mcp/quant/models')
+
+
+@mcp.tool(
+    name='screener_get_backtest_runs',
+    description='查询历史零费率纯净沙盒回测运行记录列表（含核心收益、夏普、回撤指标）。',
+    annotations=READONLY_ANNOTATIONS,
+)
+async def screener_get_backtest_runs(model_version: str | None = None, limit: int = 20) -> dict[str, Any]:
+    return await _get('/api/mcp/quant/backtest-runs', {'model_version': model_version, 'limit': limit})
+
+
+@mcp.tool(
+    name='screener_get_backtest_detail',
+    description='获取指定回测运行编号（run_id）的完整净值曲线、基准对比与逐笔白盒+SHAP中文归因交割明细。',
+    annotations=READONLY_ANNOTATIONS,
+)
+async def screener_get_backtest_detail(run_id: str) -> dict[str, Any]:
+    return await _get('/api/mcp/quant/backtest-detail', {'run_id': run_id})
+
+
+@mcp.tool(
+    name='screener_get_sim_portfolio',
+    description='只读查询实时开盘模拟沙盒账户的资产净值、现金、虚拟持仓及当前止损防线（与汇丰真实账户完全隔离）。',
+    annotations=READONLY_ANNOTATIONS,
+)
+async def screener_get_sim_portfolio(session_id: str = 'default-live') -> dict[str, Any]:
+    return await _get('/api/mcp/quant/sim-portfolio', {'session_id': session_id})
+
+
+@mcp.tool(
+    name='screener_get_sim_signals',
+    description='查询实时开盘模拟沙盒的近期盯盘扫描信号、模型胜率打分与中文白盒决策归因日志。',
+    annotations=READONLY_ANNOTATIONS,
+)
+async def screener_get_sim_signals(session_id: str = 'default-live', limit: int = 50) -> dict[str, Any]:
+    return await _get('/api/mcp/quant/sim-signals', {'session_id': session_id, 'limit': limit})
 
 
 if __name__ == '__main__':

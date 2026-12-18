@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, Tray, dialog, ipcMain, shell } = require('electron')
+const { app, BrowserWindow, Menu, Tray, dialog, ipcMain, nativeImage, shell } = require('electron')
 const { spawn } = require('node:child_process')
 const path = require('node:path')
 const fs = require('node:fs')
@@ -70,8 +70,28 @@ function createWindow() {
   void mainWindow.loadURL('http://127.0.0.1:5173/')
 }
 
+function createTrayIcon() {
+  const source = nativeImage.createFromPath(icon)
+  if (process.platform !== 'darwin' || source.isEmpty()) return source
+  // macOS 顶部状态栏不会自动缩放高分辨率原图，显式构造 18pt (1x/2x) 图标兼顾尺寸与 Retina 清晰度。
+  const trayIcon = nativeImage.createEmpty()
+  trayIcon.addRepresentation({
+    scaleFactor: 1,
+    width: 18,
+    height: 18,
+    buffer: source.resize({ width: 18, height: 18, quality: 'best' }).toPNG(),
+  })
+  trayIcon.addRepresentation({
+    scaleFactor: 2,
+    width: 36,
+    height: 36,
+    buffer: source.resize({ width: 36, height: 36, quality: 'best' }).toPNG(),
+  })
+  return trayIcon
+}
+
 function createTray() {
-  tray = new Tray(icon)
+  tray = new Tray(createTrayIcon())
   tray.setToolTip('美股看盘')
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: '打开看盘工具', click: () => { mainWindow.show(); mainWindow.focus() } },

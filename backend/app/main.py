@@ -17,6 +17,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from .config import DATA_DIR, SettingsStore
 from .cross_predictor import predict_cross
+from .defense_lines import evaluate_defense_lines
 from .hsbc_parser import parse_hsbc_positions
 from .hsbc_orders import OrderSyncRequest, parse_hsbc_orders
 from .hsbc_status import HsbcSessionLogCreate, HsbcStatusReport, HsbcStatusStore
@@ -28,11 +29,19 @@ from .ras_relay import ORIGIN, ConfirmationDraft, RelayPublisher, RelayTargets, 
 from .mcp_server import ScreenerService, create_mcp_server
 from .schemas import (
     ActiveViewState, AlertCreate, AlertEvent, AlertItem, AppSettings, CandleSeries, CrossPredictionResult, CrossPredictorConfig,
-    CrossPredictRequest, Interval, PositionItem, PositionParseRequest, PositionParseResponse, PositionSyncRequest,
+    CrossPredictRequest, DefenseEventType, DefenseInterval, DefenseLineConfig, DefenseLineEvaluation, DefenseLineEvent,
+    Interval, NotificationHistoryItem, NotificationSettings, PositionItem, PositionParseRequest, PositionParseResponse, PositionSyncRequest,
     PositionSyncResponse, PositionUpsert, ProxyTestRequest, ProxyTestResult,
-    QuoteData, QuoteUpdate, Symbol, TradePlanCreate, TradePlanItem, WatchlistItem,
+    QuoteData, QuoteUpdate, Symbol, TradePlanCreate, TradePlanItem, WatchlistItem, WatchRuleEvent,
 )
 from .storage import Storage
+from .watch_rules.base import WatchRuleConfig, WatchRuleItem, WatchRuleScan, WatchRuleScanResult
+
+try:
+    from .quant_service import QuantService
+except ModuleNotFoundError:
+    # 普通看盘不依赖研究工作树及其机器学习依赖。
+    QuantService = None
 
 ORIGINS = ['http://localhost:5173', 'http://127.0.0.1:5173']
 symbol_adapter = TypeAdapter(Symbol)
@@ -55,16 +64,97 @@ def create_app(
     hsbc_work_seen: dict[asyncio.Queue[str], float] = {}
     active = asyncio.Event()
     active_view = ActiveViewState()
-    screener_service = ScreenerService(settings, storage, market, lambda: active_view, hsbc_status)
-    mcp_server = create_mcp_server(screener_service)
-    mcp_http_app = mcp_server.streamable_http_app()
     relay: RelayPublisher | None = None
     relay_status = 'disabled'
+    quant_service = QuantService(
+        settings,
+        storage,
+        market,
+        get_relay_route=lambda: relay.route if relay else None,
+    ) if QuantService is not None else None
+    screener_service = ScreenerService(
+        settings,
+        storage,
+        market,
+        lambda: active_view,
+        hsbc_status,
+        quant_service=quant_service,
+    )
+    mcp_server = create_mcp_server(screener_service)
+    mcp_http_app = mcp_server.streamable_http_app()
 
     async def alert_candles(event: AlertEvent, interval: Interval) -> CandleSeries:
         return await market.candles(event.quote.symbol, interval, settings.load())
 
+    async def defense_candles(symbol: str, interval: Interval) -> CandleSeries:
+        return await market.candles(symbol, interval, settings.load())
+
+    def defense_targets(cfg: DefenseLineConfig) -> list[str]:
+        if cfg.scope == 'custom':
+            return list(dict.fromkeys(cfg.custom_symbols))
+        held = [item.symbol for item in storage.positions() if item.shares > 0]
+        if cfg.scope == 'positions':
+            return list(dict.fromkeys(held))
+        watched = [item.symbol for item in storage.watchlist()]
+        return list(dict.fromkeys([*held, *watched]))
+
+    def match_defense_event(cfg: DefenseLineConfig, status: str) -> DefenseEventType | None:
+        mapping: dict[str, tuple[DefenseEventType, bool]] = {
+            'PRE_BREAK_WHITE': ('PRE_BREAK_WHITE', cfg.notify_pre_white),
+            'BROKEN_WHITE': ('BROKEN_WHITE', cfg.notify_break_white),
+            'PRE_BREAK_YELLOW': ('PRE_BREAK_YELLOW', cfg.notify_pre_yellow),
+            'BROKEN_YELLOW': ('BROKEN_YELLOW', cfg.notify_break_yellow),
+        }
+        entry = mapping.get(status)
+        return entry[0] if entry and entry[1] else None
+
+    async def evaluate_defense_symbol(
+        symbol: str,
+        interval: Interval,
+        cfg: DefenseLineConfig,
+        config: AppSettings,
+        live_quote: QuoteData | None = None,
+    ) -> DefenseLineEvaluation:
+        series = await market.candles(symbol, interval, config)
+        live_price = live_quote.price if live_quote and live_quote.source == series.source else None
+        return evaluate_defense_lines(
+            symbol,
+            interval,
+            series.candles,
+            live_price=live_price,
+            source=series.source,
+            warn_threshold_pct=cfg.warn_threshold_pct,
+        )
+
+    last_defense_scan = 0.0
+    last_quant_scan = 0.0
+    last_rule_scan = float('-inf')
+
+    def push(message: QuoteUpdate) -> None:
+        payload=message.model_dump_json()
+        for queue in subscribers.copy():
+            if queue.full():
+                queue.get_nowait()
+            queue.put_nowait(payload)
+
+    async def publish_rules() -> None:
+        # 独立任务，避免小时线慢请求阻塞看盘报价广播。
+        nonlocal last_rule_scan
+        while True:
+            await active.wait()
+            now=monotonic()
+            if subscribers and now-last_rule_scan>=60.:
+                last_rule_scan=now
+                try:
+                    events=await screener_service.watch_rules.live_events()
+                    if events and subscribers:
+                        push(QuoteUpdate(quotes=[],alerts=[],rule_events=events))
+                except Exception:
+                    logging.getLogger(__name__).exception('看盘规则扫描失败')
+            await asyncio.sleep(5)
+
     async def publish() -> None:
+        nonlocal last_defense_scan, last_quant_scan
         while True:
             if relay is None:
                 await active.wait()
@@ -83,12 +173,44 @@ def create_app(
                     snapshots, allow_mock=bool(subscribers) and config.data_source == 'mock',
                     relay_route=relay.route if relay else None,
                 ) if snapshots and (subscribers or relay) else []
+                defense_events: list[DefenseLineEvent] = []
+                now_mono = monotonic()
+                notif_cfg = storage.notification_settings().defense_lines
+                if notif_cfg.enabled and (subscribers or relay) and (now_mono - last_defense_scan >= 30.0):
+                    last_defense_scan = now_mono
+                    targets = defense_targets(notif_cfg)
+                    if targets:
+                        evals = await asyncio.gather(
+                            *(evaluate_defense_symbol(sym, notif_cfg.interval, notif_cfg, config, snapshots.get(sym)) for sym in targets),
+                            return_exceptions=True,
+                        )
+                        for item in evals:
+                            if not isinstance(item, DefenseLineEvaluation):
+                                continue
+                            if item.source == 'mock' and not (bool(subscribers) and config.data_source == 'mock'):
+                                continue
+                            ev_type = match_defense_event(notif_cfg, item.status)
+                            if ev_type is None:
+                                continue
+                            defense_event = DefenseLineEvent(
+                                event_type=ev_type,
+                                evaluation=item,
+                                triggered_at=datetime.now(UTC),
+                            )
+                            recorded = storage.record_defense_event(
+                                defense_event,
+                                cooldown_minutes=notif_cfg.cooldown_minutes,
+                                relay_route=relay.route if relay else None,
+                            )
+                            if recorded:
+                                defense_events.append(defense_event)
                 if subscribers:
-                    message = QuoteUpdate(quotes=[snapshots[s] for s in broadcast_symbols if s in snapshots], alerts=events).model_dump_json()
-                    for queue in subscribers.copy():
-                        if queue.full():
-                            queue.get_nowait()
-                        queue.put_nowait(message)
+                    push(QuoteUpdate(quotes=[snapshots[s] for s in broadcast_symbols if s in snapshots],
+                                     alerts=events,defense_events=defense_events))
+                # 独立非阻塞扫描运行中的实时模拟盘会话（每 60 秒一次）
+                if quant_service is not None and now_mono - last_quant_scan >= 60.0:
+                    last_quant_scan = now_mono
+                    await quant_service.scan_running_live_sessions()
             except Exception:
                 pass
             await asyncio.sleep(config.refresh_interval_sec)
@@ -101,7 +223,7 @@ def create_app(
         if relay_config.is_file():
             try:
                 targets = RelayTargets.model_validate_json(relay_config.read_text(encoding='utf-8'))
-                relay = RelayPublisher(targets, credential(), storage, alert_candles, settings.load)
+                relay = RelayPublisher(targets, credential(), storage, alert_candles, settings.load, defense_candles)
                 relay_status = 'enabled'
             except Exception as error:
                 relay_status = 'configuration-error'
@@ -110,12 +232,13 @@ def create_app(
         if watched and active_view.updated_at is None:
             active_view = ActiveViewState(symbol=watched[0].symbol, interval=active_view.interval, indicators=active_view.indicators)
         publisher = asyncio.create_task(publish())
+        rule_publisher = asyncio.create_task(publish_rules())
         forwarder = asyncio.create_task(relay.run()) if relay else None
         try:
             async with mcp_server.session_manager.run():
                 yield
         finally:
-            tasks = [publisher, forwarder] if forwarder else [publisher]
+            tasks = [publisher, rule_publisher] + ([forwarder] if forwarder else [])
             for task in tasks:
                 task.cancel()
             try:
@@ -137,6 +260,65 @@ def create_app(
         replies = storage.relay_alert_reply_counts()
         return {'state': relay_status, 'origin': relay.origin if relay else ORIGIN, 'outbox': storage.relay_counts(),
                 **({'alert_feedback': replies} if replies else {})}
+
+    @app.get('/api/notifications/settings', response_model=NotificationSettings)
+    def get_notification_settings() -> NotificationSettings:
+        return storage.notification_settings()
+
+    @app.put('/api/notifications/settings', response_model=NotificationSettings)
+    def put_notification_settings(payload: NotificationSettings) -> NotificationSettings:
+        return storage.save_notification_settings(payload)
+
+    @app.get('/api/notifications/history', response_model=list[NotificationHistoryItem])
+    def get_notification_history(limit: int = Query(default=50, ge=1, le=200)) -> list[NotificationHistoryItem]:
+        return storage.relay_history(limit=limit)
+
+    @app.get('/api/watch-rules', response_model=list[WatchRuleItem])
+    def list_watch_rules() -> list[WatchRuleItem]:
+        return screener_service.watch_rules.items()
+
+    @app.get('/api/watch-rules/events')
+    def list_watch_rule_events(limit: int=Query(default=50,ge=1,le=200),rule_id: str|None=None) -> list[WatchRuleEvent]:
+        return storage.watch_rule_events(limit,rule_id)
+
+    @app.put('/api/watch-rules/{rule_id}', response_model=WatchRuleItem)
+    def update_watch_rule(rule_id: str, config: WatchRuleConfig) -> WatchRuleItem:
+        try:
+            return screener_service.watch_rules.save(rule_id,config)
+        except KeyError as exc:
+            raise HTTPException(404,'未知看盘规则') from exc
+        except ValueError as exc:
+            raise HTTPException(422,str(exc)) from exc
+
+    @app.post('/api/watch-rules/{rule_id}/scan', response_model=WatchRuleScanResult)
+    async def scan_watch_rule(rule_id: str,payload: WatchRuleScan) -> WatchRuleScanResult:
+        try:
+            return await screener_service.watch_rules.scan(rule_id,payload.symbols)
+        except KeyError as exc:
+            raise HTTPException(404,'未知看盘规则') from exc
+
+    @app.get('/api/defense-lines/scan', response_model=list[DefenseLineEvaluation])
+    async def scan_defense_lines_api(interval: DefenseInterval | None = Query(default=None)) -> list[DefenseLineEvaluation]:
+        cfg = storage.notification_settings().defense_lines
+        use_interval: Interval = interval or cfg.interval
+        targets = defense_targets(cfg)
+        if not targets:
+            return []
+        config = settings.load()
+        quotes = {q.symbol: q for q in await market.quotes(targets, config)}
+        results = await asyncio.gather(
+            *(evaluate_defense_symbol(sym, use_interval, cfg, config, quotes.get(sym)) for sym in targets),
+            return_exceptions=True,
+        )
+        return [item for item in results if isinstance(item, DefenseLineEvaluation)]
+
+    @app.get('/api/defense-lines/{symbol}', response_model=DefenseLineEvaluation)
+    async def get_defense_line(symbol: Symbol, interval: Interval = Query(default='1d')) -> DefenseLineEvaluation:
+        cfg = storage.notification_settings().defense_lines
+        config = settings.load()
+        quotes = await market.quotes([symbol], config)
+        live_quote = quotes[0] if quotes else None
+        return await evaluate_defense_symbol(symbol, interval, cfg, config, live_quote)
 
     @app.post('/api/relay/test')
     async def test_relay(origin: str | None = Header(default=None)) -> dict[str, int]:
@@ -442,8 +624,22 @@ def create_app(
         return await screener_service.full_analysis_payload(symbol=symbol, include_unselected_intervals=include_unselected_intervals)
 
     @app.get('/api/mcp/candles-detail')
-    async def mcp_candles_detail(symbol: str | None = None, interval: Interval | None = None, limit: int = 30) -> dict[str, Any]:
-        return await screener_service.candles_detail_payload(symbol=symbol, interval=interval, limit=limit)
+    async def mcp_candles_detail(
+        symbol: str | None = None,
+        interval: Interval | None = None,
+        limit: int = 30,
+        start_time: int | None = None,
+        end_time: int | None = None,
+        cursor: int | None = None,
+    ) -> dict[str, Any]:
+        return await screener_service.candles_detail_payload(
+            symbol=symbol,
+            interval=interval,
+            limit=limit,
+            start_time=start_time,
+            end_time=end_time,
+            cursor=cursor,
+        )
 
     @app.get('/api/mcp/cross-prediction')
     async def mcp_cross_prediction(
@@ -468,6 +664,149 @@ def create_app(
     @app.get('/api/mcp/positions')
     async def mcp_positions() -> dict[str, Any]:
         return await screener_service.positions_payload()
+
+    @app.get('/api/mcp/defense-lines')
+    async def mcp_defense_lines(symbol: str | None = None, interval: Interval | None = None) -> dict[str, Any]:
+        return await screener_service.defense_lines_payload(symbol=symbol, interval=interval)
+
+    @app.get('/api/mcp/defense-lines/scan')
+    async def mcp_scan_defense_lines(interval: DefenseInterval | None = None) -> dict[str, Any]:
+        return await screener_service.scan_defense_lines_payload(interval=interval)
+
+    @app.get('/api/mcp/watch-rules')
+    def mcp_watch_rules() -> dict[str, Any]:
+        return screener_service.watch_rules_payload()
+
+    @app.get('/api/mcp/watch-rules/scan')
+    async def mcp_scan_watch_rules(rule_id: str|None=None,symbol: Symbol|None=None) -> dict[str, Any]:
+        return await screener_service.scan_watch_rules_payload(rule_id,symbol)
+
+    @app.get('/api/mcp/orders')
+    async def mcp_orders(category: str | None = None, symbol: str | None = None, side: str | None = None) -> dict[str, Any]:
+        return await screener_service.orders_payload(category=category, symbol=symbol, side=side)
+
+    @app.get('/api/mcp/orders/profit')
+    async def mcp_orders_profit() -> dict[str, Any]:
+        return await screener_service.realized_profit_payload()
+
+    @app.get('/api/mcp/notifications/history')
+    async def mcp_notifications_history(limit: int = 50) -> dict[str, Any]:
+        return await screener_service.notifications_history_payload(limit=limit)
+
+    @app.get('/api/mcp/quant/market-regime')
+    async def mcp_quant_market_regime() -> dict[str, Any]:
+        return await screener_service.market_regime_payload()
+
+    @app.get('/api/mcp/quant/models')
+    async def mcp_quant_models() -> dict[str, Any]:
+        return await screener_service.list_models_payload()
+
+    @app.get('/api/mcp/quant/backtest-runs')
+    async def mcp_quant_backtest_runs(model_version: str | None = None, limit: int = 20) -> dict[str, Any]:
+        return await screener_service.backtest_runs_payload(model_version=model_version, limit=limit)
+
+    @app.get('/api/mcp/quant/backtest-detail')
+    async def mcp_quant_backtest_detail(run_id: str) -> dict[str, Any]:
+        return await screener_service.backtest_detail_payload(run_id=run_id)
+
+    @app.get('/api/mcp/quant/sim-portfolio')
+    async def mcp_quant_sim_portfolio(session_id: str = 'default-live') -> dict[str, Any]:
+        return await screener_service.sim_portfolio_payload(session_id=session_id)
+
+    @app.get('/api/mcp/quant/sim-signals')
+    async def mcp_quant_sim_signals(session_id: str = 'default-live', limit: int = 50) -> dict[str, Any]:
+        return await screener_service.sim_signals_payload(session_id=session_id, limit=limit)
+
+    # ---------------- 量化决策模型、零费率历史验证与实时模拟盘 GUI 接口 ----------------
+
+    def _require_quant() -> 'QuantService':
+        if quant_service is None:
+            raise HTTPException(503, '量化模型工作树或依赖未就绪，请在同级目录检出 US_stock_screener-model 并安装其依赖')
+        return quant_service
+
+    @app.get('/api/quant/universe')
+    async def quant_universe() -> dict[str, Any]:
+        return await _require_quant().universe_payload()
+
+    @app.get('/api/quant/market-regime')
+    async def quant_market_regime() -> dict[str, Any]:
+        return (await _require_quant().market_regime_payload()).model_dump(mode='json')
+
+    @app.get('/api/quant/models')
+    async def quant_list_models() -> list[dict[str, Any]]:
+        return [m.model_dump(mode='json') for m in await _require_quant().list_models()]
+
+    @app.get('/api/quant/models/{version}')
+    async def quant_get_model(version: str) -> dict[str, Any]:
+        model = await _require_quant().get_model(version)
+        if model is None:
+            raise HTTPException(404, f'模型版本不存在: {version}')
+        return model.model_dump(mode='json')
+
+    @app.get('/api/quant/warehouse/status')
+    async def quant_warehouse_status() -> list[dict[str, Any]]:
+        return await _require_quant().warehouse_status()
+
+    @app.post('/api/quant/warehouse/sync')
+    async def quant_warehouse_sync(payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        symbols = payload.get('symbols') if isinstance(payload, dict) else None
+        return await _require_quant().sync_warehouse(symbols=symbols)
+
+    @app.post('/api/quant/backtest')
+    async def quant_run_backtest(payload: dict[str, Any]) -> list[dict[str, Any]]:
+        quant = _require_quant()
+        from trading_model_lab.schemas import BacktestRequest
+        try:
+            req = BacktestRequest.model_validate(payload)
+            results = await quant.run_backtest(req)
+            return [r.model_dump(mode='json') for r in results]
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except KeyError as exc:
+            raise HTTPException(404, str(exc)) from exc
+
+    @app.get('/api/quant/backtests')
+    async def quant_list_backtests(model_version: str | None = None, limit: int = 30) -> list[dict[str, Any]]:
+        return await _require_quant().list_backtest_runs(model_version=model_version, limit=limit)
+
+    @app.get('/api/quant/backtests/{run_id}')
+    async def quant_get_backtest(run_id: str) -> dict[str, Any]:
+        detail = await _require_quant().get_backtest_detail(run_id)
+        if detail is None:
+            raise HTTPException(404, f'回测记录不存在: {run_id}')
+        return detail.model_dump(mode='json')
+
+    @app.get('/api/quant/live/session')
+    async def quant_live_session(session_id: str = 'default-live') -> dict[str, Any]:
+        return (await _require_quant().get_live_portfolio(session_id)).model_dump(mode='json')
+
+    @app.put('/api/quant/live/session')
+    async def quant_configure_live(payload: dict[str, Any]) -> dict[str, Any]:
+        quant = _require_quant()
+        from trading_model_lab.schemas import LiveSessionConfig
+        reset = bool(payload.pop('reset', False)) if isinstance(payload, dict) else False
+        try:
+            cfg = LiveSessionConfig.model_validate(payload)
+            return (await quant.configure_live_session(cfg, reset=reset)).model_dump(mode='json')
+        except (ValueError, ValidationError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @app.post('/api/quant/live/session/{action}')
+    async def quant_control_live(action: str, session_id: str = 'default-live') -> dict[str, Any]:
+        quant = _require_quant()
+        try:
+            if action == 'step':
+                snap = await quant.step_live_session(session_id)
+            else:
+                snap = await quant.control_live_session(session_id, action)
+            return snap.model_dump(mode='json')
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @app.get('/api/quant/live/signals')
+    async def quant_live_signals(session_id: str = 'default-live', limit: int = 50) -> list[dict[str, Any]]:
+        items = await _require_quant().get_live_signals(session_id, limit=limit)
+        return [s.model_dump(mode='json') for s in items]
 
     @app.get('/api/settings')
     def get_settings() -> AppSettings:

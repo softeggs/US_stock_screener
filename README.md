@@ -133,4 +133,69 @@ npm run build
 }
 ```
 
-提供 6 个只读工具：`screener_get_active_view`、`screener_get_full_analysis`、`screener_get_candles_and_indicators`、`screener_get_cross_prediction`、`screener_list_watchlist_overview`、`screener_get_hsbc_connection_status`。
+HTTP 与 Stdio 提供同一组 20 个只读工具：
+
+| 用途 | 工具 |
+| --- | --- |
+| 视口与行情 | `screener_get_active_view`、`screener_get_full_analysis`、`screener_get_candles_and_indicators`、`screener_get_cross_prediction`、`screener_list_watchlist_overview` |
+| 汇丰本机记录 | `screener_get_hsbc_connection_status`、`screener_get_positions`、`screener_get_orders`、`screener_get_realized_profit` |
+| 防线与看盘规则 | `screener_get_defense_lines`、`screener_scan_defense_lines`、`screener_list_watch_rules`、`screener_scan_watch_rules` |
+| 通知历史 | `screener_get_notifications_history` |
+| 量化研究与模拟 | `screener_get_market_regime`、`screener_list_models`、`screener_get_backtest_runs`、`screener_get_backtest_detail`、`screener_get_sim_portfolio`、`screener_get_sim_signals` |
+
+## 整体架构与模块地图
+
+| 位置 | 职责 |
+| --- | --- |
+| `US_stock_screener`（`main`） | 看盘产品主线：行情、规则、通知、模拟结果展示及汇丰本机记录。 |
+| `US_stock_screener-model`（`feature/trading-model`） | 模型研究工作树：数仓同步、因果特征、训练、回测、模拟账本和版本清单。 |
+| `~/.us_stock_screener/registry/` | 两树共享的本地量化运行态：数仓、权重、清单镜像、模拟账本；不同于产品的 `backend/data/`。 |
+
+| 主线目录 | 职责 |
+| --- | --- |
+| [backend/app/](backend/app/) | FastAPI、行情、SQLite、WebSocket、通知与 MCP；`watch_rules/` 存放规则实现。 |
+| [frontend/src/](frontend/src/) | React 看盘界面；`rules/` 存放各规则的配置和命中组件。 |
+| [desktop/](desktop/) | Electron 桌面外壳，使用同一套界面和本机服务。 |
+| [edge-extension/](edge-extension/) | 汇丰独立浏览器扩展；经人工确认后同步本机记录，不执行交易。 |
+
+新增模块或规则前，先阅读[模块开发规范](docs/MODULE_DEVELOPMENT_GUIDE.md)。
+
+## 看盘规则扩展（按规则独立文件夹管理）
+
+在 GUI「规则」页选择规则、设置标的范围和参数、保存或试扫。显式试扫不写入触发历史，规则关闭时也能试扫。启用后的扩展规则在看盘连接期间扫描，新的命中可显示页内横幅并写入本机事件历史。「全部」是自选与持仓的并集，不是扫全市场。
+
+| 规则 | 初始状态与用途 | 后端 | GUI |
+| --- | --- | --- | --- |
+| `three_elements` 入场三要素 | 默认关闭。用上一交易日及更早的已完成日线判断上涨趋势，在已完成的 1 小时线上找支撑和一次收盘确认。默认 A2（至少两个已确认的支撑结构点，**不是**二次确认）、3R 参考、预提醒关闭。 | [three_elements/](backend/app/watch_rules/three_elements/) | [three_elements/](frontend/src/rules/three_elements/) |
+| `defense_lines` 知行双线 | 沿用通知页既有配置，修改启停会影响原有监控。旧 Ras 自动告警独立运行，不由扩展扫描循环重复发送。 | [defense_lines/](backend/app/watch_rules/defense_lines/) | [defense_lines/](frontend/src/rules/defense_lines/) |
+| `ma_cross` 均线交叉预判 | 默认关闭。用已收盘 K 线生成可选交叉提示，不改变看盘指标卡。 | [ma_cross/](backend/app/watch_rules/ma_cross/) | [ma_cross/](frontend/src/rules/ma_cross/) |
+
+入场三要素是本地**实验观察**提示。确认收盘价、止损和目标仅作读图参考，不代表实际成交或预期收益。新扩展不接入 Ras、不下单，也不改变既有模型。
+
+## 常用测试与构建命令
+
+先按本机启动章节准备依赖。主线后端、前端命令从主线根目录执行；模型命令从同级模型工作树根目录执行。
+
+**macOS / Linux**
+
+```sh
+(cd backend && ./.venv/bin/python -m pytest -v)
+(cd frontend && npm run build)
+
+# 在模型工作树中运行
+../US_stock_screener/backend/.venv/bin/python -m pytest -v trading_model_lab/tests
+```
+
+**Windows PowerShell**
+
+```powershell
+Push-Location backend
+& .\.venv\Scripts\python.exe -m pytest -v
+Pop-Location
+npm --prefix frontend run build
+
+# 在模型工作树中运行
+& ..\US_stock_screener\backend\.venv\Scripts\python.exe -m pytest -v trading_model_lab/tests
+```
+
+前端构建先运行 `tsc --noEmit`，再执行 Vite 打包；构建通过不替代 GUI 交互验收。

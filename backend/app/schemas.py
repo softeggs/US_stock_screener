@@ -9,7 +9,7 @@ def normalize_symbol(value: object) -> object:
     return value.strip().upper() if isinstance(value, str) else value
 
 
-Symbol = Annotated[str, StringConstraints(pattern=r"^[A-Z0-9][A-Z0-9.^=\-]{0,14}$"), BeforeValidator(normalize_symbol)]
+Symbol = Annotated[str, StringConstraints(pattern=r"^[A-Z0-9^][A-Z0-9.^=\-]{0,14}$"), BeforeValidator(normalize_symbol)]
 Interval = Literal['1m', '5m', '15m', '1h', '1d']
 Source = Literal['alpaca', 'yahoo', 'finnhub', 'mock']
 PositivePrice = Annotated[float, Field(gt=0, allow_inf_nan=False)]
@@ -97,6 +97,7 @@ class CandleSeries(BaseModel):
     interval: Interval
     source: Source
     candles: list[Candle]
+    observed_at_ts: int | None = Field(default=None, exclude=True)
 
 
 class WatchlistItem(BaseModel):
@@ -138,9 +139,34 @@ class AlertEvent(BaseModel):
     quote: QuoteData
 
 
+class WatchRuleHit(BaseModel):
+    rule_id: str
+    version: str
+    symbol: Symbol
+    interval: Interval
+    source: Source
+    closed_ts: int
+    title: str
+    stage: Literal['confirmed', 'preview'] = 'confirmed'
+    risk_valid: bool | None = None
+    details: dict[str, object] = Field(default_factory=dict)
+
+
+class WatchRuleEvent(BaseModel):
+    hit: WatchRuleHit
+    triggered_at: datetime
+
+    @property
+    def event_key(self) -> str:
+        h = self.hit
+        return f'{h.rule_id}:{h.version}:{h.symbol}:{h.interval}:{h.closed_ts}:{h.stage}'
+
+
 class QuoteUpdate(BaseModel):
     quotes: list[QuoteData]
     alerts: list[AlertEvent]
+    defense_events: list['DefenseLineEvent'] = Field(default_factory=list)
+    rule_events: list[WatchRuleEvent] = Field(default_factory=list)
 
 
 SignalType = Literal[
@@ -272,3 +298,117 @@ class PositionParseCandidate(BaseModel):
 class PositionParseResponse(BaseModel):
     items: list[PositionParseCandidate]
     warnings: list[str] = Field(default_factory=list)
+
+
+DefenseInterval = Literal['1d', '1h']
+DefenseScope = Literal['positions', 'positions_and_watchlist', 'custom']
+DefenseStatus = Literal[
+    'ABOVE_BOTH',
+    'PRE_BREAK_WHITE',
+    'BROKEN_WHITE',
+    'PRE_BREAK_YELLOW',
+    'BROKEN_YELLOW',
+    'BEARISH_STRUCTURE',
+    'INSUFFICIENT_DATA',
+]
+DefenseEventType = Literal[
+    'PRE_BREAK_WHITE',
+    'BROKEN_WHITE',
+    'PRE_BREAK_YELLOW',
+    'BROKEN_YELLOW',
+]
+
+
+class DefenseLineConfig(BaseModel):
+    """知行双线（白线短期成本 / 黄线中期多空）防线监控配置。"""
+    model_config = ConfigDict(extra='forbid')
+
+    enabled: bool = False
+    scope: DefenseScope = 'positions_and_watchlist'
+    custom_symbols: list[Symbol] = Field(default_factory=list, max_length=50)
+    interval: DefenseInterval = '1d'
+    warn_threshold_pct: float = Field(default=1.5, ge=0.1, le=10.0, allow_inf_nan=False)
+    cooldown_minutes: int = Field(default=60, ge=1, le=1440)
+    notify_pre_white: bool = True
+    notify_break_white: bool = True
+    notify_pre_yellow: bool = True
+    notify_break_yellow: bool = True
+    attach_chart: bool = True
+
+
+AlertFeedbackOptionId = Literal['positions', 'orders', 'defense_chart']
+
+
+class AlertFollowupConfig(BaseModel):
+    """预警下发后自动附带的选择反馈规则配置。"""
+    model_config = ConfigDict(extra='forbid')
+
+    enabled: bool = True
+    # False 时仅对开启 ask_feedback 的价格预警附带追问（GUI 新建预警默认开启）；True 时覆盖所有历史/新建价格预警。
+    apply_to_all_price_alerts: bool = False
+    apply_to_defense_lines: bool = True
+    price_alert_options: list[AlertFeedbackOptionId] = Field(
+        default_factory=lambda: ['positions', 'orders', 'defense_chart'],
+        max_length=8,
+    )
+    defense_line_options: list[AlertFeedbackOptionId] = Field(
+        default_factory=lambda: ['positions', 'orders'],
+        max_length=8,
+    )
+    question_template: str = Field(
+        default='{symbol} 预警已触发，是否需要补充以下信息？',
+        min_length=1,
+        max_length=200,
+    )
+
+    @field_validator('price_alert_options', 'defense_line_options')
+    @classmethod
+    def deduplicate_options(cls, value: list[AlertFeedbackOptionId]) -> list[AlertFeedbackOptionId]:
+        # 保持顺序去重，防止重复选项导致通知平台拒绝。
+        return list(dict.fromkeys(value))
+
+
+class NotificationSettings(BaseModel):
+    """通用通知中心配置容器，便于后续扩展其他指标/交易通知规则。"""
+    model_config = ConfigDict(extra='forbid')
+
+    defense_lines: DefenseLineConfig = Field(default_factory=DefenseLineConfig)
+    alert_followup: AlertFollowupConfig = Field(default_factory=AlertFollowupConfig)
+
+
+class DefenseLineEvaluation(BaseModel):
+    """单只标的的知行双线防线评估与边界预测结果。"""
+    symbol: Symbol
+    interval: Interval
+    source: Source = 'mock'
+    status: DefenseStatus
+    current_price: float
+    white_line: float | None = None
+    yellow_line: float | None = None
+    white_break_price: float | None = None
+    yellow_break_price: float | None = None
+    dist_to_white_pct: float | None = None
+    dist_to_yellow_pct: float | None = None
+    bar_count: int = 0
+    reasons: list[str] = Field(default_factory=list)
+    updated_at: datetime
+
+
+class DefenseLineEvent(BaseModel):
+    """防线突破边界预警或已突破报警事件。"""
+    event_type: DefenseEventType
+    evaluation: DefenseLineEvaluation
+    triggered_at: datetime
+
+
+class NotificationHistoryItem(BaseModel):
+    """通知中心投递历史记录项。"""
+    id: str
+    kind: str
+    symbol: str = ''
+    summary: str = ''
+    state: str
+    attempts: int
+    message: str | None = None
+    created: int
+    next_at: int
