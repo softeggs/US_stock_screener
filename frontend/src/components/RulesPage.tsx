@@ -6,6 +6,11 @@ import type { WatchRuleConfig, WatchRuleEvent, WatchRuleHit, WatchRuleItem, Watc
 
 const scopes = [ ['watchlist','自选'], ['positions','持仓'], ['all','自选和持仓'], ['custom','自定义'] ] as const
 
+// 已启用规则置顶，同状态内依赖 ES2019+ 稳定排序保持后端注册顺序，避免反复启停导致顺序漂移。
+function sortRulesByEnabled(rows: WatchRuleItem[]): WatchRuleItem[] {
+  return [...rows].sort((a, b) => Number(b.config.enabled) - Number(a.config.enabled))
+}
+
 export default function RulesPage({
   events,
   onSelect,
@@ -54,7 +59,8 @@ export default function RulesPage({
         if (!ctrl.signal.aborted) {
           setItems(rows)
           setHistory(logs)
-          if (rows[0]) choose(rows[0])
+          const first = sortRulesByEnabled(rows)[0]
+          if (first) choose(first)
           else setStatus('暂无注册规则')
         }
       })
@@ -97,6 +103,7 @@ export default function RulesPage({
     }
   }
 
+  const sortedItems = sortRulesByEnabled(items)
   const Module = ruleModule(selected)
   const mergedHistory = Array.from(new Map(
     [...events, ...history]
@@ -113,7 +120,7 @@ export default function RulesPage({
     <section className="space-y-3" aria-label="规则目录">
       <h1 className="text-xl font-semibold">看盘规则</h1>
       <p className="text-sm text-slate-400">各规则独立启停、草稿试扫与触发历史。</p>
-      {items.map(row => <article key={row.definition.id} className={`panel space-y-2 p-3 ${selected === row.definition.id ? '!border-[#beb3ff]/70' : ''}`}>
+      {sortedItems.map(row => <article key={row.definition.id} className={`panel space-y-2 p-3 ${selected === row.definition.id ? '!border-[#beb3ff]/70' : ''}`}>
         <button type="button" className="block w-full text-left" disabled={busy} aria-pressed={selected === row.definition.id} onClick={() => choose(row)}>
           <span className="block font-medium text-slate-100">{row.definition.name}</span>
           <span className="block text-xs text-slate-400">{row.definition.badge} · {row.config.enabled ? '已启用' : '已关闭'} · {row.definition.version}</span>

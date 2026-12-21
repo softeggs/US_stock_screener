@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Clock3, RefreshCw, Send } from 'lucide-react'
-import { api, fmt, type HsbcOrder, type TradeSubmission } from '../api'
+import { Clock3, EyeOff, RefreshCw, Send, X } from 'lucide-react'
+import { api, errorText, fmt, type HsbcOrder, type TradeSubmission } from '../api'
 
 const submissionLabels: Record<TradeSubmission['status'], string> = {
   waiting: '等待扩展', working: '准备汇丰订单', ready: '等待汇丰回执',
@@ -10,6 +10,20 @@ const submissionLabels: Record<TradeSubmission['status'], string> = {
 function SubmittingOrdersCard() {
   const [orders, setOrders] = useState<TradeSubmission[]>([])
   const [status, setStatus] = useState('正在读取提交状态…')
+  const [deletingId, setDeletingId] = useState<string | null>(null)
+  async function dismissSubmission(id: string) {
+    if (deletingId) return
+    setDeletingId(id)
+    try {
+      await api<{ ok: boolean }>(`/hsbc/trade-submissions/${encodeURIComponent(id)}`, 'DELETE')
+      setOrders(prev => prev.filter(item => item.id !== id))
+      setStatus('')
+    } catch (reason) {
+      setStatus(`删除失败：${errorText(reason)}`)
+    } finally {
+      setDeletingId(null)
+    }
+  }
   useEffect(() => {
     const controller = new AbortController()
     async function load() {
@@ -31,16 +45,34 @@ function SubmittingOrdersCard() {
     <div className="panel-title pending-card-title"><Send size={16} /> 正在提交的订单 <span className="pending-count">{orders.length}</span></div>
     {status && <p className="pending-message" role="status">{status}</p>}
     {!status && orders.length === 0 && <p className="pending-message">暂无正在提交的订单</p>}
-    {orders.length > 0 && <ul className="pending-list">{orders.map(({ id, draft, status, message, receipt_delayed }) =>
-      <li key={id} className="pending-order">
-        <div className="pending-order-head"><strong>{draft.symbol}</strong><span className="pending-side">{draft.side === 'BUY' ? '买入' : '沽出'}</span><span className="pending-status">{receipt_delayed ? '回执超时' : submissionLabels[status]}</span></div>
+    {orders.length > 0 && <ul className="pending-list">{orders.map(({ id, draft, status, message, receipt_delayed }) => {
+      const isAlert = receipt_delayed || status === 'failed' || status === 'expired'
+      return <li key={id} className="pending-order">
+        <div className="pending-order-head">
+          <strong>{draft.symbol}</strong>
+          <span className="pending-side">{draft.side === 'BUY' ? '买入' : '沽出'}</span>
+          <span className="pending-status pending-status-tag" data-alert={isAlert ? 'true' : undefined}>
+            <span>{receipt_delayed ? '回执超时' : submissionLabels[status]}</span>
+            <button
+              type="button"
+              className="pending-status-delete"
+              disabled={deletingId === id}
+              aria-label={`删除 ${draft.symbol} 提交记录`}
+              title="移除提交出错或阻塞的订单记录"
+              onClick={() => void dismissSubmission(id)}
+            >
+              <X size={11} aria-hidden="true" />
+            </button>
+          </span>
+        </div>
         <div className="pending-order-values"><span>限价 <b>${fmt(Number(draft.price), 3)}</b></span><span><b>{draft.quantity} 股</b></span></div>
         <p className="pending-order-meta">{receipt_delayed ? '请先核对汇丰交易状况，避免重复下单。' : message}</p>
-      </li>)}</ul>}
+      </li>
+    })}</ul>}
   </section>
 }
 
-export default function PendingOrdersCard() {
+export default function PendingOrdersCard({ privacyMode = false }: { privacyMode?: boolean }) {
   const [orders, setOrders] = useState<HsbcOrder[]>([])
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
@@ -69,6 +101,18 @@ export default function PendingOrdersCard() {
     window.addEventListener('focus', load)
     return () => { controller.abort(); clearInterval(timer); window.removeEventListener('focus', load) }
   }, [refreshKey])
+
+  if (privacyMode) {
+    return (
+      <section className="panel pending-card" aria-label="待成交订单">
+        <div className="panel-title pending-card-title"><Clock3 size={16} /> 待成交订单 <span className="ml-auto text-xs font-normal text-slate-400">已隐藏</span></div>
+        <div className="privacy-placeholder !py-4">
+          <EyeOff size={16} className="text-slate-400" aria-hidden="true" />
+          <p className="text-xs text-slate-400">防窥模式下已隐藏挂单与提交状态。</p>
+        </div>
+      </section>
+    )
+  }
 
   return <><SubmittingOrdersCard /><section className="panel pending-card" aria-label="待成交订单" data-has-pending={!error && !loading && orders.length > 0}>
     <div className="panel-title pending-card-title"><Clock3 size={16} /> 待成交订单 <span className="pending-count">{orders.length}</span>

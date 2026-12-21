@@ -1,14 +1,15 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { AudioLines, BellRing, Command, ExternalLink, Moon, Settings2, Sun, WandSparkles, X } from 'lucide-react'
+import { AudioLines, BellRing, Command, ExternalLink, Eye, EyeOff, Moon, Settings2, Sun, WandSparkles, X } from 'lucide-react'
 import { api, errorText, fmt, sourceNames, type AlertDraft, type AlertEvent, type AlertItem, type CandleSeries, type CrossPrediction, type DefenseLineEvaluation, type DefenseLineEvent, type Interval, type Plan, type Position, type Quote, type QuoteUpdate, type Settings, type WatchlistItem, type HsbcStatus } from './api'
 import { AlertsPanel, Snapshot, SourceBadge, Watchlist } from './components/MarketPanels'
 import SettingsModal from './components/SettingsModal'
 import ConfirmationDialog from './components/ConfirmationDialog'
 import CommandPalette from './components/CommandPalette'
 import GlassNavPill, { type AppPage } from './components/GlassNavPill'
-import type { WatchRuleEvent, WatchRuleHit } from './rules/types'
+import type { WatchRuleEvent, WatchRuleHit, WatchRuleItem } from './rules/types'
 import { hitToOverlay, type ChartOverlay } from './rules/overlay'
 import { readSlowCache, writeSlowCache } from './utils/slowCache'
+import RuleAlertsPanel from './components/RuleAlertsPanel'
 import StockChart from './components/StockChart'
 import TradingWorkspace, { openHsbc } from './components/TradingWorkspace'
 import HsbcConnectionStatus from './components/HsbcConnectionStatus'
@@ -34,16 +35,37 @@ const PageFallback = () => (
 const initialSettings: Settings = { proxy_url: 'http://127.0.0.1:7890', finnhub_api_key: '', alpaca_api_key: '', alpaca_api_secret: '', data_source: 'auto', refresh_interval_sec: 3, color_scheme: 'us', time_zone: 'et', hsbc_commission_min: 18, hsbc_trade25_enabled: false, hsbc_trade25_remaining_usd: 32000 }
 const encoded = encodeURIComponent
 
+// 按规则+标的+周期+版本+收盘柱+阶段去重，保留触发时间最新的记录并倒序排列。
+function mergeRuleEvents(incoming: WatchRuleEvent[], existing: WatchRuleEvent[]): WatchRuleEvent[] {
+  const map = new Map<string, WatchRuleEvent>()
+  for (const ev of [...incoming, ...existing]) {
+    const h = ev.hit
+    const id = `${h.rule_id}:${h.symbol}:${h.interval}:${h.version}:${h.closed_ts}:${h.stage}`
+    const prev = map.get(id)
+    if (!prev || new Date(ev.triggered_at).getTime() > new Date(prev.triggered_at).getTime()) {
+      map.set(id, ev)
+    }
+  }
+  return Array.from(map.values())
+    .sort((a, b) => new Date(b.triggered_at).getTime() - new Date(a.triggered_at).getTime())
+    .slice(0, 50)
+}
+
 export default function App() {
   const desktop = Boolean(window.screenerDesktop)
   const [activePage, setActivePage] = useState<AppPage>('terminal')
   const [ruleEvents, setRuleEvents] = useState<WatchRuleEvent[]>([])
+  const [ruleNames, setRuleNames] = useState<Record<string, string>>({})
+  const [refreshingRuleEvents, setRefreshingRuleEvents] = useState(false)
   const [ruleAlertHits, setRuleAlertHits] = useState<WatchRuleEvent[]>([])
   const [activeOverlay, setActiveOverlay] = useState<ChartOverlay | null>(null)
   const [showPalette, setShowPalette] = useState(false)
   const [showConfirmation, setShowConfirmation] = useState(false)
   const [desktopTheme, setDesktopTheme] = useState<'dark' | 'light'>(() => {
     try { return localStorage.getItem('screener_desktop_theme') === 'light' ? 'light' : 'dark' } catch { return 'dark' }
+  })
+  const [privacyMode, setPrivacyMode] = useState<boolean>(() => {
+    try { return localStorage.getItem('screener_privacy_mode') === '1' } catch { return false }
   })
   const toggleTheme = () => setDesktopTheme(current => {
     const next = current === 'dark' ? 'light' : 'dark'
@@ -68,6 +90,14 @@ export default function App() {
     clearTimeout(toastTimer.current); setToast(text)
     toastTimer.current = window.setTimeout(() => setToast(''), 4300)
   }, [])
+  const togglePrivacy = useCallback(() => {
+    setPrivacyMode(current => {
+      const next = !current
+      try { localStorage.setItem('screener_privacy_mode', next ? '1' : '0') } catch { /* 存储不可用时本次切换仍然生效。 */ }
+      notify(next ? '已开启防窥模式（Alt+P 退出）' : '已退出防窥模式')
+      return next
+    })
+  }, [notify])
   useEffect(() => () => clearTimeout(toastTimer.current), [])
 
   useEffect(() => {
@@ -75,11 +105,15 @@ export default function App() {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault()
         setShowPalette(open => !open)
+      } else if (event.altKey && !event.ctrlKey && !event.metaKey && event.key.toLowerCase() === 'p') {
+        // Alt+P 老板键：公共场合一键遮盖持仓与 K 线主图。
+        event.preventDefault()
+        togglePrivacy()
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [])
+  }, [togglePrivacy])
 
   useEffect(() => {
     // 仅从白名单慢变缓存预热配置与自选列表，严禁缓存实时报价与持仓。
@@ -99,12 +133,17 @@ export default function App() {
       api<Settings>('/settings', 'GET', undefined, signal), api<WatchlistItem[]>('/watchlist', 'GET', undefined, signal),
       api<AlertItem[]>('/alerts', 'GET', undefined, signal), api<Plan[]>('/trade-plans', 'GET', undefined, signal),
       api<Position[]>('/positions', 'GET', undefined, signal),
-    ]).then(([config, watch, alertList, planList, positionList]) => {
+      api<WatchRuleEvent[]>('/watch-rules/events?limit=30', 'GET', undefined, signal).catch(() => []),
+      api<WatchRuleItem[]>('/watch-rules', 'GET', undefined, signal).catch(() => []),
+    ]).then(([config, watch, alertList, planList, positionList, ruleLogs, ruleList]) => {
       if (signal.aborted) return
       sourceMode.current = config.data_source
       writeSlowCache('settings', config)
       writeSlowCache('watchlist', watch)
-      setSettings(config); setItems(watch); setSelected(watch[0]?.symbol ?? 'AAPL'); setAlerts(alertList); setPlans(planList); setPositions(positionList); setLoaded(true)
+      setSettings(config); setItems(watch); setSelected(watch[0]?.symbol ?? 'AAPL'); setAlerts(alertList); setPlans(planList); setPositions(positionList)
+      setRuleEvents(prev => mergeRuleEvents(ruleLogs, prev))
+      setRuleNames(Object.fromEntries(ruleList.map(r => [r.definition.id, r.definition.name])))
+      setLoaded(true)
     }).catch(error => { if (!signal.aborted) setBootError(errorText(error)) })
     return () => controller.abort()
   }, [reload])
@@ -180,8 +219,9 @@ export default function App() {
           setHits(current => [...update.alerts, ...current].slice(0, 20)); chime('alert')
         }
         if (update.rule_events?.length) {
-          setRuleEvents(current => [...(update.rule_events ?? []), ...current].slice(0, 50))
-          setRuleAlertHits(current => [...(update.rule_events ?? []), ...current].slice(0, 20))
+          const incoming = update.rule_events
+          setRuleEvents(current => mergeRuleEvents(incoming, current))
+          setRuleAlertHits(current => [...incoming, ...current].slice(0, 20))
           chime('alert')
         }
         if (update.defense_events?.length) {
@@ -378,13 +418,30 @@ export default function App() {
     setActiveOverlay(current => current && current.symbol !== sym ? null : current)
     setActivePage('terminal')
   }, [])
+  const refreshRuleEvents = useCallback(async () => {
+    setRefreshingRuleEvents(true)
+    try {
+      const [logs, list] = await Promise.all([
+        api<WatchRuleEvent[]>('/watch-rules/events?limit=30'),
+        api<WatchRuleItem[]>('/watch-rules'),
+      ])
+      setRuleEvents(prev => mergeRuleEvents(logs, prev))
+      setRuleNames(Object.fromEntries(list.map(r => [r.definition.id, r.definition.name])))
+    } catch (error) {
+      notify(`刷新规则提示失败：${errorText(error)}`)
+    } finally {
+      setRefreshingRuleEvents(false)
+    }
+  }, [notify])
+  const clearRuleUnread = useCallback(() => setRuleAlertHits([]), [])
+  const openRulesPage = useCallback(() => setActivePage('rules'), [])
   const inspectRuleHit = useCallback((hit: WatchRuleHit) => {
     setSelected(hit.symbol)
     setInterval(hit.interval)
     setActiveOverlay(hitToOverlay(hit))
     setActivePage('terminal')
   }, [])
-  return <div className="min-h-screen" data-scheme={settings.color_scheme} data-desktop-theme={desktop ? desktopTheme : undefined}>
+  return <div className="min-h-screen" data-scheme={settings.color_scheme} data-desktop-theme={desktop ? desktopTheme : undefined} data-privacy={privacyMode ? 'on' : undefined}>
     <header className="terminal-header">
       <div className="flex items-center gap-3">
         <GlassNavPill
@@ -402,6 +459,16 @@ export default function App() {
       <div className="terminal-status"><SourceBadge source={source} /><span className="connection-status" title="WebSocket 连接状态"><i className={`h-1.5 w-1.5 rounded-full ${connected ? 'bg-[#30d158] shadow-[0_0_8px_rgba(48,209,88,0.7)]' : 'bg-slate-500'}`} />{connected ? '推送已连接' : '推送未连接'}</span><HsbcConnectionStatus status={hsbcStatus} unavailable={hsbcStatusUnavailable} /></div>
       <div className="terminal-actions">
         <button className="button" type="button" onClick={() => setShowPalette(true)} title="打开快捷指令面板 (⌘K / Ctrl+K)" aria-label="打开快捷指令面板"><Command size={14} /> ⌘K</button>
+        <button
+          className={`button ${privacyMode ? 'privacy-toggle-active' : ''}`}
+          type="button"
+          aria-pressed={privacyMode}
+          onClick={togglePrivacy}
+          title="防窥模式：隐藏持仓并用磨砂玻璃遮盖 K 线主图 (Alt+P)"
+        >
+          {privacyMode ? <EyeOff size={14} /> : <Eye size={14} />}
+          {privacyMode ? '防窥中' : '防窥'}
+        </button>
         {desktop && <button className="button desktop-theme-toggle" onClick={toggleTheme} aria-label={desktopTheme === 'dark' ? '切换浅色主题' : '切换深色主题'}>{desktopTheme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}{desktopTheme === 'dark' ? '浅色' : '深色'}</button>}
         <button className="button" aria-pressed={sound} onClick={async () => {
           try { await enableAudio(); setSound(true); chime('timer'); notify('提示音已启用') }
@@ -494,15 +561,28 @@ export default function App() {
         <main className="workspace mx-auto grid max-w-[1920px] gap-4 p-4">
           <div className="sidebar min-w-0">
             <Watchlist items={items} selected={selected} quotes={quotes} select={setSelected} add={addSymbol} remove={removeSymbol} />
-            <PendingOrdersCard />
+            <PendingOrdersCard privacyMode={privacyMode} />
             <div className="sidebar-alerts"><AlertsPanel key={selected} symbol={selected} alerts={selectedAlerts} add={addAlert} reset={resetAlert} remove={removeAlert} /></div>
           </div>
           <div className="market min-w-0">
             <Snapshot quote={quote} loading={loadingQuoteSymbol === selected} symbol={selected} timeZone={settings.time_zone} prediction={prediction} />
-            <StockChart series={candleCache[key] ?? null} interval={interval} setInterval={setInterval} scheme={settings.color_scheme} theme={desktop ? desktopTheme : undefined} timeZone={settings.time_zone} triggerPrice={prediction && (prediction.signal_type === 'PRE_GOLDEN_CROSS' || prediction.signal_type === 'PRE_DEATH_CROSS') ? prediction.trigger_price : null} costPrice={selectedPosition && selectedPosition.shares > 0 ? selectedPosition.avg_cost : null} defenseEval={defenseEval} overlay={activeOverlay} onClearOverlay={() => setActiveOverlay(null)} onIndicatorsChange={setIndicators} error={chartError?.key === key ? chartError.message : ''} />
-            <OrdersPanel />
+            <StockChart series={candleCache[key] ?? null} interval={interval} setInterval={setInterval} scheme={settings.color_scheme} theme={desktop ? desktopTheme : undefined} timeZone={settings.time_zone} triggerPrice={prediction && (prediction.signal_type === 'PRE_GOLDEN_CROSS' || prediction.signal_type === 'PRE_DEATH_CROSS') ? prediction.trigger_price : null} costPrice={!privacyMode && selectedPosition && selectedPosition.shares > 0 ? selectedPosition.avg_cost : null} defenseEval={defenseEval} overlay={activeOverlay} onClearOverlay={() => setActiveOverlay(null)} onIndicatorsChange={setIndicators} privacyMode={privacyMode} onTogglePrivacy={togglePrivacy} error={chartError?.key === key ? chartError.message : ''} />
+            <RuleAlertsPanel
+              events={ruleEvents}
+              ruleNames={ruleNames}
+              selectedSymbol={selected}
+              timeZone={settings.time_zone}
+              unreadCount={ruleAlertHits.length}
+              refreshing={refreshingRuleEvents}
+              onRefresh={() => void refreshRuleEvents()}
+              onSelectSymbol={jumpToSymbol}
+              onInspectHit={inspectRuleHit}
+              onOpenRules={openRulesPage}
+              onClearUnread={clearRuleUnread}
+            />
+            <OrdersPanel privacyMode={privacyMode} />
           </div>
-          <TradingWorkspace symbol={selected} quotes={quotes} positions={positions} selectSymbol={setSelected} onPositionsChange={handlePositionsChange} onRefreshPositions={refreshPositions} plans={plans} notify={notify} remove={removePlan} />
+          <TradingWorkspace symbol={selected} quotes={quotes} positions={positions} selectSymbol={setSelected} onPositionsChange={handlePositionsChange} onRefreshPositions={refreshPositions} plans={plans} notify={notify} remove={removePlan} privacyMode={privacyMode} onTogglePrivacy={togglePrivacy} />
         </main>
       )}
     {showSettings && <SettingsModal settings={settings} close={closeSettings} save={saveSettings} />}
@@ -513,10 +593,12 @@ export default function App() {
       desktop={desktop}
       desktopTheme={desktopTheme}
       colorScheme={settings.color_scheme}
+      privacyMode={privacyMode}
       onClose={() => setShowPalette(false)}
       onNavigate={setActivePage}
       onSelectSymbol={jumpToSymbol}
       onToggleTheme={toggleTheme}
+      onTogglePrivacy={togglePrivacy}
       onToggleColorScheme={() => void toggleColors()}
       onOpenSettings={() => setShowSettings(true)}
     />

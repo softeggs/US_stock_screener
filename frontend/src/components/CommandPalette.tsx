@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Command, Moon, ScanSearch, Search, Settings2, Sun, TrendingUp, X } from 'lucide-react'
+import { Command, Eye, EyeOff, Moon, ScanSearch, Search, Settings2, Sun, TrendingUp, X } from 'lucide-react'
 import type { AppPage } from './GlassNavPill'
 
 interface PaletteItem {
@@ -27,10 +27,12 @@ export default function CommandPalette({
   desktop,
   desktopTheme,
   colorScheme,
+  privacyMode,
   onClose,
   onNavigate,
   onSelectSymbol,
   onToggleTheme,
+  onTogglePrivacy,
   onToggleColorScheme,
   onOpenSettings,
 }: {
@@ -39,10 +41,12 @@ export default function CommandPalette({
   desktop: boolean
   desktopTheme: 'dark' | 'light'
   colorScheme: 'us' | 'cn'
+  privacyMode: boolean
   onClose: () => void
   onNavigate: (page: AppPage) => void
   onSelectSymbol: (symbol: string) => void
   onToggleTheme: () => void
+  onTogglePrivacy: () => void
   onToggleColorScheme: () => void
   onOpenSettings: () => void
 }) {
@@ -100,6 +104,14 @@ export default function CommandPalette({
 
     const actions: PaletteItem[] = [
       {
+        id: 'act:privacy',
+        group: '快捷操作',
+        label: privacyMode ? '关闭防窥模式（Alt+P）' : '开启防窥模式（Alt+P）',
+        hint: '隐藏持仓并磨砂遮盖主图',
+        icon: privacyMode ? Eye : EyeOff,
+        run: () => { onTogglePrivacy(); onClose() },
+      },
+      {
         id: 'act:scheme',
         group: '快捷操作',
         label: `切换配色（当前：${colorScheme === 'us' ? '美股绿涨红跌' : 'A股红涨绿跌'}）`,
@@ -127,7 +139,7 @@ export default function CommandPalette({
       if (!q || act.label.toLowerCase().includes(q)) list.push(act)
     }
     return list
-  }, [colorScheme, desktop, desktopTheme, onClose, onNavigate, onOpenSettings, onSelectSymbol, onToggleColorScheme, onToggleTheme, query, symbols])
+  }, [colorScheme, desktop, desktopTheme, onClose, onNavigate, onOpenSettings, onSelectSymbol, onToggleColorScheme, onTogglePrivacy, onToggleTheme, privacyMode, query, symbols])
 
   useEffect(() => {
     setActiveIdx(idx => Math.min(idx, Math.max(items.length - 1, 0)))

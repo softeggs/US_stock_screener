@@ -1,5 +1,5 @@
 import { memo, useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react'
-import { Briefcase, Check, CircleAlert, ClipboardPaste, Lock, Pencil, Plus, RefreshCw, Terminal, Trash2, X } from 'lucide-react'
+import { Briefcase, Check, CircleAlert, ClipboardPaste, EyeOff, Lock, Pencil, Plus, RefreshCw, Terminal, Trash2, X } from 'lucide-react'
 import HsbcSyncTime from './HsbcSyncTime'
 import PositionCardList from './PositionCardList'
 import { MarketValueCount, moveCardTilt } from './TerminalMotion'
@@ -313,6 +313,8 @@ interface PanelProps {
   onRefresh: () => Promise<void>
   notify: (text: string) => void
   openBank: () => void
+  privacyMode?: boolean
+  onTogglePrivacy?: () => void
 }
 
 function EstimateHint({ notes }: { notes: string[] }) {
@@ -336,7 +338,7 @@ function EstimateHint({ notes }: { notes: string[] }) {
   </div>
 }
 
-export default memo(function PositionsPanel({ positions, quotes, selected, select, onChange, onRefresh, notify, openBank }: PanelProps) {
+export default memo(function PositionsPanel({ positions, quotes, selected, select, onChange, onRefresh, notify, openBank, privacyMode = false, onTogglePrivacy }: PanelProps) {
   const [tradePosition, setTradePosition] = useState<Position | null>(null)
   const [blockedTrade, setBlockedTrade] = useState<Position | null>(null)
   const [blockedMessage, setBlockedMessage] = useState('')
@@ -420,6 +422,28 @@ export default memo(function PositionsPanel({ positions, quotes, selected, selec
       setBlockedMessage(errorText(error))
       setBlockedTrade(position)
     } finally { setCheckingBank(false) }
+  }
+
+  if (privacyMode) {
+    return (
+      <section className="panel positions-panel overflow-hidden">
+        <div className="panel-title">
+          <Briefcase size={16} />
+          <span>持仓监看</span>
+          <span className="ml-auto text-xs font-normal text-slate-400">已隐藏</span>
+        </div>
+        <div className="privacy-placeholder">
+          <EyeOff size={20} className="text-slate-400" aria-hidden="true" />
+          <p className="text-sm font-medium text-slate-200">持仓信息已隐藏</p>
+          <p className="text-xs text-slate-400">防窥模式下不显示持仓代码、成本、市值与盈亏</p>
+          {onTogglePrivacy && (
+            <button type="button" className="button mt-1" onClick={onTogglePrivacy}>
+              退出防窥
+            </button>
+          )}
+        </div>
+      </section>
+    )
   }
 
   return <>

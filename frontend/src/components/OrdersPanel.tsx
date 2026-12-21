@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type UIEvent } from 'react'
+import { EyeOff } from 'lucide-react'
 import { api, fmt, type HsbcOrder, type HsbcOrderSummary, type OrderCategory } from '../api'
 import HsbcSyncTime from './HsbcSyncTime'
 import { refreshHsbc } from '../utils/hsbcRefresh'
@@ -7,7 +8,7 @@ const tabs: { id: OrderCategory; label: string }[] = [
   { id: 'filled', label: '已成交' }, { id: 'pending', label: '待成交' }, { id: 'invalid', label: '已失效' },
 ]
 
-export default function OrdersPanel() {
+export default function OrdersPanel({ privacyMode = false }: { privacyMode?: boolean }) {
   const [category, setCategory] = useState<OrderCategory>('pending')
   const [orders, setOrders] = useState<HsbcOrder[]>([])
   const [summary, setSummary] = useState<HsbcOrderSummary[]>([])
@@ -64,6 +65,18 @@ export default function OrdersPanel() {
     const atEnd = scrollTop > 0 && scrollTop + clientHeight >= scrollHeight - 1
     const row = atEnd ? rows.at(-1) : rows.find(item => item.getBoundingClientRect().bottom > headerBottom + 1)
     setReadingReference(row?.dataset.orderReference ?? null)
+  }
+
+  if (privacyMode) {
+    return (
+      <section className="panel orders-panel">
+        <div className="panel-title"><span>汇丰订单统计</span><span className="ml-auto text-xs font-normal text-slate-400">已隐藏</span></div>
+        <div className="privacy-placeholder">
+          <EyeOff size={18} className="text-slate-400" aria-hidden="true" />
+          <p className="text-xs text-slate-400">防窥模式下已隐藏汇丰订单与成交金额。</p>
+        </div>
+      </section>
+    )
   }
 
   return <section className="panel orders-panel">

@@ -609,6 +609,14 @@ def create_app(
     def trade_submissions() -> list[dict[str, Any]]:
         return trade_previews.submissions()
 
+    @app.delete('/api/hsbc/trade-submissions/{request_id}')
+    def dismiss_trade_submission(request_id: str, origin: str | None = Header(default=None)) -> dict[str, bool]:
+        if origin not in ORIGINS:
+            raise HTTPException(status_code=403, detail='不允许的请求来源')
+        if not trade_previews.dismiss(request_id):
+            raise HTTPException(status_code=404, detail='提交记录不存在或已完成')
+        return {'ok': True}
+
     @app.get('/api/hsbc/trade-preview/{request_id}')
     def trade_preview_status(request_id: str) -> dict[str, Any]:
         result = trade_previews.status(request_id)

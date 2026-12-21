@@ -98,3 +98,39 @@ def test_delayed_receipt_stays_visible_and_can_still_arrive(monkeypatch) -> None
     assert queue.submissions()[0]['receipt_delayed'] is True
     assert queue.finish(item['id'], 'submitted', '')
     assert queue.submissions() == []
+
+
+def test_dismiss_failed_or_blocked_submission(tmp_path) -> None:
+    draft = {'symbol': 'AAPL', 'side': 'BUY', 'price': '100.000', 'quantity': 1}
+    gui = {'Origin': 'http://127.0.0.1:5173'}
+    extension = {'Origin': 'chrome-extension://bdolcdlhpcpdleianjbchhoncgfoidgc'}
+    with TestClient(create_app(tmp_path)) as client:
+        client.put('/api/positions/AAPL', json={'symbol': 'AAPL', 'shares': 1, 'avg_cost': 100})
+        assert client.post('/api/hsbc/status', headers=extension, json={'status': 'connected', 'page': 'holdings'}).status_code == 200
+
+        # 阻塞中的 waiting 记录可手动移除，并解除新预览创建的 409 阻塞。
+        blocked = client.post('/api/hsbc/trade-preview', json=draft, headers=gui)
+        assert blocked.status_code == 200
+        blocked_id = blocked.json()['id']
+        assert client.delete(f'/api/hsbc/trade-submissions/{blocked_id}').status_code == 403
+        deleted = client.delete(f'/api/hsbc/trade-submissions/{blocked_id}', headers=gui)
+        assert deleted.status_code == 200 and deleted.json() == {'ok': True}
+        assert client.get('/api/hsbc/trade-submissions').json() == []
+
+        # 出错的 failed 记录可移除，重复移除返回 404。
+        failed = client.post('/api/hsbc/trade-preview', json=draft, headers=gui)
+        assert failed.status_code == 200
+        failed_id = failed.json()['id']
+        assert client.post('/api/hsbc/trade-preview-claim', headers=extension).json()['id'] == failed_id
+        assert client.post(f'/api/hsbc/trade-preview/{failed_id}/result', json={'status': 'failed', 'message': 'err'}, headers=extension).status_code == 200
+        assert client.delete(f'/api/hsbc/trade-submissions/{failed_id}', headers=gui).status_code == 200
+        assert client.delete(f'/api/hsbc/trade-submissions/{failed_id}', headers=gui).status_code == 404
+
+        # 已 submitted 的记录不允许通过删除接口移除。
+        done = client.post('/api/hsbc/trade-preview', json=draft, headers=gui)
+        assert done.status_code == 200
+        done_id = done.json()['id']
+        assert client.post('/api/hsbc/trade-preview-claim', headers=extension).json()['id'] == done_id
+        assert client.post(f'/api/hsbc/trade-preview/{done_id}/result', json={'status': 'ready'}, headers=extension).status_code == 200
+        assert client.post(f'/api/hsbc/trade-preview/{done_id}/result', json={'status': 'submitted'}, headers=extension).status_code == 200
+        assert client.delete(f'/api/hsbc/trade-submissions/{done_id}', headers=gui).status_code == 404

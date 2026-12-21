@@ -63,27 +63,32 @@ const SessionTimer = memo(function SessionTimer() {
   </section>
 })
 
-const TradePlans = memo(function TradePlans({ plans, remove }: { plans: Plan[]; remove: (id: number) => void }) {
+const TradePlans = memo(function TradePlans({ plans, remove, privacyMode = false }: { plans: Plan[]; remove: (id: number) => void; privacyMode?: boolean }) {
   return <section className="panel">
-    <div className="panel-title"><ListChecks size={16} /> 交易计划 <span className="ml-auto text-xs text-slate-400">{plans.length}</span></div>
-    {!plans.length && <p className="muted p-4">尚无交易计划。</p>}
-    <ul className="divide-y divide-white/[0.05]">{plans.map(plan => <li className="flex items-start justify-between gap-2 p-4 text-xs transition-colors hover:bg-white/[0.02]" key={plan.id}>
-      <div className="min-w-0 space-y-1"><p className="font-mono text-sm font-medium text-slate-100">{plan.symbol} · {plan.side} · {plan.order_type}</p><p>{fmt(plan.shares, 0)} 股 × ${fmt(plan.price)}</p><p className="text-slate-400">止损 {fmt(plan.stop_loss)} / 止盈 {fmt(plan.take_profit)}</p>{plan.note && <p className="break-words text-slate-400">{plan.note}</p>}</div>
-      <button className="icon" aria-label={`删除 ${plan.symbol} 交易计划 ${plan.id}`} onClick={() => remove(plan.id)}><Trash2 size={14} /></button>
-    </li>)}</ul>
+    <div className="panel-title"><ListChecks size={16} /> 交易计划 <span className="ml-auto text-xs text-slate-400">{privacyMode ? '已隐藏' : plans.length}</span></div>
+    {privacyMode ? (
+      <p className="muted p-4">防窥模式下已隐藏交易计划明细。</p>
+    ) : <>
+      {!plans.length && <p className="muted p-4">尚无交易计划。</p>}
+      <ul className="divide-y divide-white/[0.05]">{plans.map(plan => <li className="flex items-start justify-between gap-2 p-4 text-xs transition-colors hover:bg-white/[0.02]" key={plan.id}>
+        <div className="min-w-0 space-y-1"><p className="font-mono text-sm font-medium text-slate-100">{plan.symbol} · {plan.side} · {plan.order_type}</p><p>{fmt(plan.shares, 0)} 股 × ${fmt(plan.price)}</p><p className="text-slate-400">止损 {fmt(plan.stop_loss)} / 止盈 {fmt(plan.take_profit)}</p>{plan.note && <p className="break-words text-slate-400">{plan.note}</p>}</div>
+        <button className="icon" aria-label={`删除 ${plan.symbol} 交易计划 ${plan.id}`} onClick={() => remove(plan.id)}><Trash2 size={14} /></button>
+      </li>)}</ul>
+    </>}
   </section>
 })
 
-export default memo(function TradingWorkspace({ symbol, quotes, positions, selectSymbol, onPositionsChange, onRefreshPositions, plans, notify, remove }: {
+export default memo(function TradingWorkspace({ symbol, quotes, positions, selectSymbol, onPositionsChange, onRefreshPositions, plans, notify, remove, privacyMode = false, onTogglePrivacy }: {
   symbol: string; quotes: Record<string, Quote>; positions: Position[];
   selectSymbol: (symbol: string) => void; onPositionsChange: (next: Position[], message?: string) => void;
   onRefreshPositions: () => Promise<void>;
   plans: Plan[]; notify: (value: string) => void; remove: (id: number) => void;
+  privacyMode?: boolean; onTogglePrivacy?: () => void;
 }) {
   return <aside className="min-w-0">
-    <PositionsPanel positions={positions} quotes={quotes} selected={symbol} select={selectSymbol} onChange={onPositionsChange} onRefresh={onRefreshPositions} notify={notify} openBank={() => openHsbc(notify)} />
+    <PositionsPanel positions={positions} quotes={quotes} selected={symbol} select={selectSymbol} onChange={onPositionsChange} onRefresh={onRefreshPositions} notify={notify} openBank={() => openHsbc(notify)} privacyMode={privacyMode} onTogglePrivacy={onTogglePrivacy} />
     {!window.screenerDesktop && <a className="button justify-center" href={HSBC} target="_blank" rel="noopener noreferrer"><ExternalLink size={14} /> 在新标签打开汇丰网银</a>}
     <SessionTimer />
-    <TradePlans plans={plans} remove={remove} />
+    <TradePlans plans={plans} remove={remove} privacyMode={privacyMode} />
   </aside>
 })

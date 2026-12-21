@@ -80,3 +80,13 @@ class TradePreviewQueue:
                 # 超时提示不结束回执监听，银行迟到的确认仍可登记。
                 item['ready_since'] = monotonic()
             return True
+
+    def dismiss(self, request_id: str) -> bool:
+        """手动移除未完成、出错或阻塞的提交记录，同时解除 waiting/working 占位阻塞。"""
+        with self._lock:
+            self._expire()
+            item = self._items.get(request_id)
+            if not item or item['status'] == 'submitted':
+                return False
+            del self._items[request_id]
+            return True

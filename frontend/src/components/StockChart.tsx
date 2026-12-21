@@ -1,19 +1,27 @@
-import { memo, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
 import { ColorType, CrosshairMode, LineStyle, createChart, type IChartApi, type IPriceLine, type LogicalRange, type MouseEventParams, type SeriesMarker, type Time, type UTCTimestamp } from 'lightweight-charts'
-import { ChartCandlestick, Settings2, X } from 'lucide-react'
+import { ChartCandlestick, Eye, EyeOff, Settings2, X } from 'lucide-react'
 import { fmt, sourceNames, timeZones, type Candle, type CandleSeries, type DefenseLineEvaluation, type Interval, type Settings, type TimeZoneMode } from '../api'
 import type { ChartOverlay } from '../rules/overlay'
 import { calcBOLL, calcDefenseLines, calcMACD, calcRSI, calcSMA, classifyDefenseLabel } from '../utils/indicators'
 import { candleKey, incrementalStart } from '../utils/marketUpdates'
 
 const periods = [5, 10, 20, 60] as const
-const maColors = ['#fbbf24', '#a78bfa', '#38bdf8', '#fb923c']
+// MA5 改为玫粉，避免与知行双线的黄线撞色；默认开启的 MA5 / MA20 与白黄双线保持高辨识度。
+const maColors = ['#ec4899', '#a78bfa', '#38bdf8', '#fb923c']
 const intervals: Interval[] = ['1m', '5m', '15m', '1h', '1d']
 const groups = [
   { label: '叠加', items: ['MA5', 'MA10', 'MA20', 'MA60', 'BOLL', '知行双线'] },
   { label: '量能 / 副图', items: ['成交量', 'MACD', 'RSI'] },
 ] as const
 type Toggle = (typeof groups)[number]['items'][number]
+type OverlayFocusMode = 'dim-ma' | 'dim-defense' | 'full'
+const overlayFocusOrder: OverlayFocusMode[] = ['dim-ma', 'dim-defense', 'full']
+const overlayFocusLabels: Record<OverlayFocusMode, string> = {
+  'dim-ma': '均线淡化',
+  'dim-defense': '双线淡化',
+  full: '全部实色',
+}
 const maColorMap: Partial<Record<Toggle, string>> = {
   ...Object.fromEntries(periods.map((p, i) => [`MA${p}` as Toggle, maColors[i]])),
   知行双线: '#facc15',
@@ -39,7 +47,10 @@ interface Props {
   defenseEval?: DefenseLineEvaluation | null;
   overlay?: ChartOverlay | null;
   onClearOverlay?: () => void;
-  onIndicatorsChange?: (items: string[]) => void; error: string;
+  onIndicatorsChange?: (items: string[]) => void;
+  privacyMode?: boolean;
+  onTogglePrivacy?: () => void;
+  error: string;
 }
 
 interface HoverState {
@@ -104,9 +115,9 @@ function chartValues(candles: Candle[], shown: ReadonlySet<Toggle>) {
 }
 
 type Values = ReturnType<typeof chartValues>
-const ChartReadout = memo(function ChartReadout({ lookup, prevLookup, latest, shown, values, hover, theme, defenseEval, interval, timeZone, source }: {
+const ChartReadout = memo(function ChartReadout({ lookup, prevLookup, latest, shown, values, hover, theme, overlayFocus, defenseEval, interval, timeZone, source }: {
   lookup: Map<number, Candle>; prevLookup: Map<number, Candle>; latest?: Candle; shown: ReadonlySet<Toggle>; values: Values; hover: HoverStore;
-  theme?: 'dark' | 'light'; defenseEval?: DefenseLineEvaluation | null; interval: Interval; timeZone: TimeZoneMode; source?: CandleSeries['source'];
+  theme?: 'dark' | 'light'; overlayFocus: OverlayFocusMode; defenseEval?: DefenseLineEvaluation | null; interval: Interval; timeZone: TimeZoneMode; source?: CandleSeries['source'];
 }) {
   const hoverState = useSyncExternalStore(hover.subscribe, hover.get)
   const activeTime = hoverState.pinned ?? hoverState.time
@@ -120,6 +131,9 @@ const ChartReadout = memo(function ChartReadout({ lookup, prevLookup, latest, sh
   const defenseBadge = bar ? classifyDefenseLabel(bar.close, defense?.white, defense?.yellow) : null
   const whiteTextColor = theme === 'light' ? '#0f172a' : '#f8fafc'
   const yellowTextColor = theme === 'light' ? '#b45309' : '#facc15'
+  const defenseOn = shown.has('知行双线')
+  const maDimClass = defenseOn && overlayFocus === 'dim-ma' ? 'opacity-50' : ''
+  const defenseDimClass = defenseOn && overlayFocus === 'dim-defense' ? 'opacity-50' : ''
   const barStamp = bar ? formatBarStamp(bar.time, interval, timeZone, source) : null
   return <div className="chart-readout">
     <div className="chart-readout-row">{bar ? <>
@@ -132,9 +146,9 @@ const ChartReadout = memo(function ChartReadout({ lookup, prevLookup, latest, sh
       )}
     </> : <span>OHLCV —</span>}</div>
     <div className="chart-readout-row chart-indicator-values" hidden={shown.size === 0 || (shown.size === 1 && shown.has('成交量'))}>
-      {periods.map((period, i) => shown.has(`MA${period}`) && <span key={period} style={{ color: maColors[i] }}>MA{period} {fmt(bar && values.sma[i].get(bar.time))}</span>)}
-      {shown.has('BOLL') && <span>BOLL 上 {fmt(boll?.upper)} / 中 {fmt(boll?.middle)} / 下 {fmt(boll?.lower)}</span>}
-      {shown.has('知行双线') && <span className="inline-flex flex-wrap items-center gap-2">
+      {periods.map((period, i) => shown.has(`MA${period}`) && <span key={period} className={maDimClass || undefined} style={{ color: maColors[i] }}>MA{period} {fmt(bar && values.sma[i].get(bar.time))}</span>)}
+      {shown.has('BOLL') && <span className={maDimClass || undefined}>BOLL 上 {fmt(boll?.upper)} / 中 {fmt(boll?.middle)} / 下 {fmt(boll?.lower)}</span>}
+      {shown.has('知行双线') && <span className={`inline-flex flex-wrap items-center gap-2 ${defenseDimClass}`}>
         <span style={{ color: whiteTextColor }}>白线(短) {fmt(defense?.white)}</span>
         <span style={{ color: yellowTextColor }}>黄线(中) {fmt(defense?.yellow)}</span>
         {defenseBadge && <span className={`font-semibold ${defenseBadge.tone}`}>[{defenseBadge.label}]</span>}
@@ -253,11 +267,16 @@ interface Binding {
   write(candles: Candle[], values: Values, colors: Colors, from: number | null): void
   remove(): void
   tint?(colors: Colors): void
+  setColor?(color: string): void
   setTrigger?(price?: number | null): void
   setCost?(price?: number | null): void
   setOverlay?(overlay: ChartOverlay | null, candles: Candle[]): void
   coordinate?(price: number): number | null
   colored?: boolean
+}
+interface BindingSpec {
+  create: () => Binding
+  color?: string
 }
 
 function bind<T extends ReturnType<Point>>(series: { setData(data: T[]): void; update(data: T): void }, point: (bar: Candle, values: Values, colors: Colors) => T, remove: () => void): Binding {
@@ -271,20 +290,26 @@ function bind<T extends ReturnType<Point>>(series: { setData(data: T[]): void; u
 }
 
 const indicatorOptions = { priceLineVisible: false, lastValueVisible: false } as const
-function createBindings(chart: IChartApi, kind: PaneKind, shown: ReadonlySet<Toggle>, theme?: 'dark' | 'light') {
-  const factories = new Map<string, () => Binding>()
+function createBindings(chart: IChartApi, kind: PaneKind, shown: ReadonlySet<Toggle>, theme: 'dark' | 'light' | undefined, overlayFocus: OverlayFocusMode) {
+  const factories = new Map<string, BindingSpec>()
   function line(id: string, color: string, get: (values: Values, time: number) => number | undefined, rsi = false, lineWidth: 1 | 2 = 1) {
-    factories.set(id, () => {
-      const api = chart.addLineSeries({ ...indicatorOptions, color, lineWidth })
-      if (rsi) {
-        api.applyOptions({ autoscaleInfoProvider: () => ({ priceRange: { minValue: 0, maxValue: 100 } }) })
-        for (const level of [30, 70]) api.createPriceLine({ price: level, color: '#64748b', lineStyle: LineStyle.Dashed, lineWidth: 1, axisLabelVisible: true })
-      }
-      return bind(api, ({ time }, values) => ({ time: stamp(time), value: get(values, time) }), () => chart.removeSeries(api))
+    factories.set(id, {
+      color,
+      create: () => {
+        const api = chart.addLineSeries({ ...indicatorOptions, color, lineWidth })
+        if (rsi) {
+          api.applyOptions({ autoscaleInfoProvider: () => ({ priceRange: { minValue: 0, maxValue: 100 } }) })
+          for (const level of [30, 70]) api.createPriceLine({ price: level, color: '#64748b', lineStyle: LineStyle.Dashed, lineWidth: 1, axisLabelVisible: true })
+        }
+        return {
+          ...bind(api, ({ time }, values) => ({ time: stamp(time), value: get(values, time) }), () => chart.removeSeries(api)),
+          setColor: next => api.applyOptions({ color: next }),
+        }
+      },
     })
   }
   if (kind === 'price') {
-    factories.set('price', () => {
+    factories.set('price', { create: () => {
       const api = chart.addCandlestickSeries({ borderVisible: false })
       let triggerLine: IPriceLine | null = null
       let costLine: IPriceLine | null = null
@@ -350,31 +375,34 @@ function createBindings(chart: IChartApi, kind: PaneKind, shown: ReadonlySet<Tog
           }
         },
       }
-    })
-    periods.forEach((period, i) => { if (shown.has(`MA${period}`)) line(`MA${period}`, maColors[i], (values, time) => values.sma[i].get(time)) })
+    } })
+    const defenseOn = shown.has('知行双线')
+    // 开启知行双线时按焦点模式淡化次要叠加层，避免多条均线和防线视觉缠绕。
+    const maAlpha = defenseOn && overlayFocus === 'dim-ma' ? '59' : ''
+    const defenseAlpha = defenseOn && overlayFocus === 'dim-defense' ? '66' : ''
+    periods.forEach((period, i) => { if (shown.has(`MA${period}`)) line(`MA${period}`, `${maColors[i]}${maAlpha}`, (values, time) => values.sma[i].get(time)) })
     if (shown.has('BOLL')) {
-      for (const band of ['upper', 'middle', 'lower'] as const) line(band, band === 'middle' ? '#93c5fd' : '#818cf8', (values, time) => values.boll.get(time)?.[band])
+      for (const band of ['upper', 'middle', 'lower'] as const) line(band, `${band === 'middle' ? '#93c5fd' : '#818cf8'}${maAlpha}`, (values, time) => values.boll.get(time)?.[band])
     }
     if (shown.has('知行双线')) {
-      const suffix = theme === 'light' ? 'light' : 'dark'
       const whiteColor = theme === 'light' ? '#0f172a' : '#f8fafc'
       const yellowColor = theme === 'light' ? '#d97706' : '#facc15'
-      line(`defense_white_${suffix}`, whiteColor, (values, time) => values.defense.get(time)?.white, false, 2)
-      line(`defense_yellow_${suffix}`, yellowColor, (values, time) => values.defense.get(time)?.yellow, false, 2)
+      line('defense_white', `${whiteColor}${defenseAlpha}`, (values, time) => values.defense.get(time)?.white, false, 2)
+      line('defense_yellow', `${yellowColor}${defenseAlpha}`, (values, time) => values.defense.get(time)?.yellow, false, 2)
     }
-    if (shown.has('成交量')) factories.set('volume', () => {
+    if (shown.has('成交量')) factories.set('volume', { create: () => {
       const api = chart.addHistogramSeries({ ...indicatorOptions, priceFormat: { type: 'volume' }, priceScaleId: '' })
       api.priceScale().applyOptions({ scaleMargins: { top: .82, bottom: 0 } })
       return { ...bind(api, (bar, _, { up, down }) => ({ time: stamp(bar.time), value: bar.volume ?? undefined, color: `${bar.close >= bar.open ? up : down}66` }), () => chart.removeSeries(api)), colored: true }
-    })
+    } })
   } else if (kind === 'macd') {
-    factories.set('histogram', () => {
+    factories.set('histogram', { create: () => {
       const api = chart.addHistogramSeries(indicatorOptions)
       return { ...bind(api, ({ time }, values, { up, down }) => {
         const value = values.macd.get(time)?.histogram
         return { time: stamp(time), value, color: `${(value ?? 0) >= 0 ? up : down}99` }
       }, () => chart.removeSeries(api)), colored: true }
-    })
+    } })
     line('dif', '#38bdf8', (values, time) => values.macd.get(time)?.dif)
     line('dea', '#fbbf24', (values, time) => values.macd.get(time)?.dea)
   } else line('rsi', '#c084fc', (values, time) => values.rsi.get(time), true)
@@ -461,12 +489,36 @@ function initialRange(length: number): LogicalRange {
   return { from: Math.max(0, length - 100), to: length + 2 } as LogicalRange
 }
 
-export default memo(function StockChart({ series, interval, setInterval, scheme, theme, timeZone = 'et', triggerPrice, costPrice, defenseEval, overlay, onClearOverlay, onIndicatorsChange, error }: Props) {
+export default memo(function StockChart({ series, interval, setInterval, scheme, theme, timeZone = 'et', triggerPrice, costPrice, defenseEval, overlay, onClearOverlay, onIndicatorsChange, privacyMode = false, onTogglePrivacy, error }: Props) {
   const [shown, setShown] = useState<ReadonlySet<Toggle>>(() => new Set(['MA5', 'MA20', '成交量', 'MACD']))
+  const [overlayFocus, setOverlayFocus] = useState<OverlayFocusMode>(() => {
+    try {
+      const saved = localStorage.getItem('screener_chart_overlay_focus')
+      return overlayFocusOrder.includes(saved as OverlayFocusMode) ? (saved as OverlayFocusMode) : 'dim-ma'
+    } catch { return 'dim-ma' }
+  })
   const [showReadout, setShowReadout] = useState<boolean>(() => {
     try { return localStorage.getItem('screener_chart_readout') !== '0' } catch { return true }
   })
   const [showReadoutMenu, setShowReadoutMenu] = useState(false)
+  const [peeking, setPeeking] = useState(false)
+  useEffect(() => {
+    if (!privacyMode) setPeeking(false)
+  }, [privacyMode])
+  useEffect(() => {
+    if (!peeking) return
+    // 全局监听松手与窗口失焦，防止按住查看期间指针移出按钮或切换窗口后无法恢复遮罩。
+    const endPeek = () => setPeeking(false)
+    window.addEventListener('pointerup', endPeek)
+    window.addEventListener('pointercancel', endPeek)
+    window.addEventListener('blur', endPeek)
+    return () => {
+      window.removeEventListener('pointerup', endPeek)
+      window.removeEventListener('pointercancel', endPeek)
+      window.removeEventListener('blur', endPeek)
+    }
+  }, [peeking])
+  const chartVeiled = Boolean(privacyMode && !peeking)
   const [hover] = useState(createHoverStore)
   const [levelPositions, setLevelPositions] = useState<{ cost: number | null; trigger: number | null }>({ cost: null, trigger: null })
   const [panes] = useState(() => new Map<PaneKind, Pane>())
@@ -532,14 +584,16 @@ export default memo(function StockChart({ series, interval, setInterval, scheme,
         })
         pane.axis = axisKey
       }
-      const factories = createBindings(pane.chart, kind, shown, theme)
+      const factories = createBindings(pane.chart, kind, shown, theme, overlayFocus)
       pane.bindings.forEach((binding, id) => {
         if (!factories.has(id)) { binding.remove(); pane.bindings.delete(id) }
       })
-      factories.forEach((create, id) => {
+      factories.forEach((spec, id) => {
         const existing = pane.bindings.get(id)
-        const binding = existing ?? create()
+        const binding = existing ?? spec.create()
         if (!existing) pane.bindings.set(id, binding)
+        // 切换主题或透明度层级时原地更新颜色，避免重建 series 导致图表闪烁。
+        if (existing && spec.color) binding.setColor?.(spec.color)
         if (!existing || directionChanged) binding.tint?.(colors)
         if (!existing || (directionChanged && binding.colored)) binding.write(candles, values, colors, null)
         else if (newData) binding.write(candles, values, colors, from)
@@ -561,7 +615,7 @@ export default memo(function StockChart({ series, interval, setInterval, scheme,
     panes.get('price')?.bindings.get('price')?.setCost?.(visibleCost)
     panes.get('price')?.bindings.get('price')?.setOverlay?.(activeOverlay, candles)
     previous.current = { key, candles, scheme }
-  }, [candles, costPrice, hover, interval, key, overlay, panes, scheme, series, showMACD, showRSI, shown, source, theme, timeZone, triggerPrice, values])
+  }, [candles, costPrice, hover, interval, key, overlay, overlayFocus, panes, scheme, series, showMACD, showRSI, shown, source, theme, timeZone, triggerPrice, values])
 
   useLayoutEffect(() => {
     const node = main.current
@@ -650,13 +704,32 @@ export default memo(function StockChart({ series, interval, setInterval, scheme,
               onIndicatorsChange?.([...next])
               return next
             })} />
-            {lineColor && <i className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: lineColor }} />}
+            {toggle === '知行双线' ? (
+              <span className="inline-flex items-center -space-x-0.5" aria-hidden="true">
+                <i className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: theme === 'light' ? '#0f172a' : '#f8fafc' }} />
+                <i className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: theme === 'light' ? '#d97706' : '#facc15' }} />
+              </span>
+            ) : lineColor && <i className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: lineColor }} />}
             <span>{toggleLabels[toggle] ?? toggle}</span>
           </label>
         })}
+        {label === '叠加' && shown.has('知行双线') && (
+          <button
+            type="button"
+            className="indicator-chip"
+            title="切换知行双线与均线的透明度层级"
+            onClick={() => setOverlayFocus(curr => {
+              const next = overlayFocusOrder[(overlayFocusOrder.indexOf(curr) + 1) % overlayFocusOrder.length]
+              try { localStorage.setItem('screener_chart_overlay_focus', next) } catch { /* 忽略存储异常 */ }
+              return next
+            })}
+          >
+            <span>透明：{overlayFocusLabels[overlayFocus]}</span>
+          </button>
+        )}
       </div>)}
     </div>
-    {showReadout && <ChartReadout lookup={lookup} prevLookup={prevLookup} latest={candles.at(-1)} shown={shown} values={values} hover={hover} theme={theme} defenseEval={defenseEval} interval={interval} timeZone={timeZone} source={source} />}
+    {showReadout && <ChartReadout lookup={lookup} prevLookup={prevLookup} latest={candles.at(-1)} shown={shown} values={values} hover={hover} theme={theme} overlayFocus={overlayFocus} defenseEval={defenseEval} interval={interval} timeZone={timeZone} source={source} />}
     {overlay && series && overlay.symbol === series.symbol && overlay.interval === interval && (
       <div className="flex flex-wrap items-center gap-2 border-b border-white/[0.08] bg-[#594796]/15 px-3 py-1.5 text-xs text-slate-200">
         <span className="rounded-full border border-[#beb3ff]/40 bg-[#beb3ff]/15 px-2 py-0.5 text-[11px] font-medium text-[#d8d0ff]">规则叠加</span>
@@ -670,27 +743,63 @@ export default memo(function StockChart({ series, interval, setInterval, scheme,
     )}
     {error && <div className="chart-error">K 线请求失败：{error}</div>}
     <div className="relative">
-      <div ref={main} className={`chart-main chart-with-labels ${candles.length ? '' : 'invisible'}`} />
-      {candles.length > 0 && (
-        <BarInspectorTooltip
-          lookup={lookup}
-          prevLookup={prevLookup}
-          shown={shown}
-          values={values}
-          hover={hover}
-          interval={interval}
-          timeZone={timeZone}
-          source={source}
-          containerRef={main}
-        />
-      )}
-      <div className="chart-level-rail" aria-label="价格线说明">
-        {levelPositions.cost != null && <span className="chart-level-label cost" style={{ top: levelPositions.cost }}>持仓成本</span>}
-        {levelPositions.trigger != null && <span className="chart-level-label trigger" style={{ top: levelPositions.trigger }}>临界交叉</span>}
+      <div className={chartVeiled ? 'chart-privacy-blurred' : undefined} aria-hidden={chartVeiled || undefined}>
+        <div className="relative">
+          <div ref={main} className={`chart-main chart-with-labels ${candles.length ? '' : 'invisible'}`} />
+          {candles.length > 0 && !chartVeiled && (
+            <BarInspectorTooltip
+              lookup={lookup}
+              prevLookup={prevLookup}
+              shown={shown}
+              values={values}
+              hover={hover}
+              interval={interval}
+              timeZone={timeZone}
+              source={source}
+              containerRef={main}
+            />
+          )}
+          <div className="chart-level-rail" aria-label="价格线说明">
+            {levelPositions.cost != null && <span className="chart-level-label cost" style={{ top: levelPositions.cost }}>持仓成本</span>}
+            {levelPositions.trigger != null && <span className="chart-level-label trigger" style={{ top: levelPositions.trigger }}>临界交叉</span>}
+          </div>
+          {!candles.length && <div className="absolute inset-0 grid place-items-center text-sm text-slate-400">{error ? '暂无 K 线数据' : '载入 K 线…'}</div>}
+        </div>
+        {showMACD && <div><div className="chart-pane-title">MACD(12,26,9)</div><div ref={macdPane} className="chart-subpane chart-with-labels" /></div>}
+        {showRSI && <div><div className="chart-pane-title">RSI(14) · 70 超买 / 30 超卖</div><div ref={rsiPane} className="chart-subpane chart-with-labels" /></div>}
       </div>
-      {!candles.length && <div className="absolute inset-0 grid place-items-center text-sm text-slate-400">{error ? '暂无 K 线数据' : '载入 K 线…'}</div>}
+      {privacyMode && (
+        <div className="chart-privacy-veil" data-peeking={peeking ? 'true' : undefined}>
+          <div className="chart-privacy-card">
+            <EyeOff size={20} className="mx-auto mb-1.5 text-slate-300" aria-hidden="true" />
+            <p className="text-sm font-semibold text-slate-100">主图已磨砂遮盖</p>
+            <p className="mt-1 text-xs text-slate-400">公共场合防窥中 · Alt+P 快速切换</p>
+            <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                className="button"
+                onPointerDown={e => { e.preventDefault(); setPeeking(true) }}
+                onKeyDown={e => {
+                  if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) {
+                    e.preventDefault()
+                    setPeeking(true)
+                  }
+                }}
+                onKeyUp={e => {
+                  if (e.key === ' ' || e.key === 'Enter') setPeeking(false)
+                }}
+              >
+                <Eye size={14} /> 按住临时查看
+              </button>
+              {onTogglePrivacy && (
+                <button type="button" className="button" onClick={onTogglePrivacy}>
+                  退出防窥
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
-    {showMACD && <div><div className="chart-pane-title">MACD(12,26,9)</div><div ref={macdPane} className="chart-subpane chart-with-labels" /></div>}
-    {showRSI && <div><div className="chart-pane-title">RSI(14) · 70 超买 / 30 超卖</div><div ref={rsiPane} className="chart-subpane chart-with-labels" /></div>}
   </section>
 })
