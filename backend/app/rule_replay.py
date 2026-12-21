@@ -15,10 +15,12 @@ import os
 from collections import defaultdict
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
-import duckdb
 from pydantic import BaseModel, ConfigDict, Field
+
+if TYPE_CHECKING:
+    import duckdb
 
 from .cross_predictor import _rsi
 from .defense_lines import calc_double_ema, calc_yellow_line, evaluate_defense_lines
@@ -538,6 +540,10 @@ class RuleReplayService:
         self.warehouse_path = warehouse_path or default_warehouse_path()
 
     def _connect(self) -> duckdb.DuckDBPyConnection:
+        try:
+            import duckdb
+        except ModuleNotFoundError as exc:
+            raise FileNotFoundError('未安装可选依赖 duckdb，历史规则回放功能暂不可用') from exc
         if not self.warehouse_path.exists():
             raise FileNotFoundError(f'本地历史数仓不存在：{self.warehouse_path}')
         return duckdb.connect(str(self.warehouse_path), read_only=True)
@@ -627,11 +633,15 @@ class RuleReplayService:
         max_date: str | None = None
         available_symbols: list[str] = []
         if warehouse_exists:
-            con = self._connect()
             try:
-                min_date, max_date, available_symbols = self._available_range(con)
-            finally:
-                con.close()
+                con = self._connect()
+            except FileNotFoundError:
+                warehouse_exists = False
+            else:
+                try:
+                    min_date, max_date, available_symbols = self._available_range(con)
+                finally:
+                    con.close()
 
         default_end = max_date or date.today().isoformat()
         try:
