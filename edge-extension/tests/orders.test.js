@@ -279,3 +279,43 @@ test('专用页面检查前选择美国市场并确认选中', async () => {
   assert.equal(response?.ok, true)
   assert.equal(clicks, 1)
 })
+
+test('投资组合页加载后自动切换至美国市场，用户手动切换后不再抢焦点', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const vm = await import('node:vm')
+  let usSelected = false, usClicks = 0, observeCb = null, clickListener = null
+  const market = {
+    dataset: {},
+    getClientRects: () => [{}],
+    getAttribute: () => usSelected ? 'true' : 'false',
+    click: () => { usSelected = true; usClicks++ },
+  }
+  const doc = {
+    documentElement: {},
+    body: { innerText: '' },
+    querySelector: selector => selector === '#tab_COMMON_MARKET_US' ? market : null,
+    querySelectorAll: () => [],
+    addEventListener: (type, fn) => { if (type === 'click') clickListener = fn },
+  }
+  class MockObserver {
+    constructor(cb) { observeCb = cb }
+    observe() {}
+  }
+  const context = {
+    HsbcLogic: globalThis.HsbcLogic,
+    URL,
+    MutationObserver: MockObserver,
+    setTimeout: fn => { fn(); return 1 },
+    document: doc,
+    location: { pathname: '/stb/zh-hk/portfolio', href: 'https://investments4.personal-banking.hsbc.com.hk/stb/zh-hk/portfolio' },
+    chrome: { runtime: { onMessage: { addListener: () => {} }, sendMessage: async () => ({}) } },
+  }
+  vm.runInNewContext(await readFile(new URL('../content.js', import.meta.url), 'utf8'), context)
+  assert.equal(usClicks, 1, '首次加载应自动点击美国市场')
+  // 模拟用户手动切回港股标签并触发 DOM 变更，不得再次强切美国市场。
+  usSelected = false
+  delete market.dataset.hsbcSelectRequested
+  clickListener({ isTrusted: true, target: { closest: sel => sel === '[id^="tab_COMMON_MARKET_"]' ? {} : null } })
+  observeCb()
+  assert.equal(usClicks, 1, '用户手动切换市场后不得自动抢回')
+})

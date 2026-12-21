@@ -42,7 +42,7 @@ test('登录后完整数据自动同步，异常订单不写入且停止后不�
       },
       get: async id => { if (!tabs.has(id)) throw new Error('missing'); return tabs.get(id) },
       reload: async id => { if (expired) tabs.get(id).url = 'https://www.hsbc.com.hk/login'; queueMicrotask(() => { for (const fn of updateListeners) fn(id, { status: 'complete' }) }) },
-      update: async (id, { url }) => { tabs.get(id).url = url; queueMicrotask(() => { for (const fn of updateListeners) fn(id, { status: 'complete' }) }) },
+      update: async (id, props) => { Object.assign(tabs.get(id), props); queueMicrotask(() => { for (const fn of updateListeners) fn(id, { status: 'complete' }) }) },
       goBack: async id => { tabs.get(id).url = 'https://investments4.personal-banking.hsbc.com.hk/stb/zh-hk/order-status' },
       sendMessage: async (id, message) => {
         if (message.type === 'SELECT_US_MARKET') { marketSelections++; return { ok: true } }
@@ -72,12 +72,13 @@ test('登录后完整数据自动同步，异常订单不写入且停止后不�
   const recoveryTabs = [{ id: 501, url: 'https://www.hsbc.com.hk/zh-hk/online/dashboard/' }]
   queryModeTabs = recoveryTabs
   api.scripting = { executeScript: async () => [{ result: { logout: true, tradingLink: true, expired: false } }] }
-  await vm.runInContext('recoverOpenBankPages()', context)
+  await vm.runInContext('recoverOpenBankPages(true)', context)
   assert.equal(JSON.parse(calls.filter(([url]) => url.endsWith('/hsbc/status')).at(-1)[1].body).diagnostic, 'dashboard_authenticated')
   const reportsBeforeExpired = calls.filter(([url]) => url.endsWith('/hsbc/status')).length
   api.scripting.executeScript = async () => [{ result: { logout: true, tradingLink: true, expired: true } }]
-  await vm.runInContext('recoverOpenBankPages()', context)
-  assert.equal(calls.filter(([url]) => url.endsWith('/hsbc/status')).length, reportsBeforeExpired)
+  await vm.runInContext('recoverOpenBankPages(true)', context)
+  assert.equal(calls.filter(([url]) => url.endsWith('/hsbc/status')).length, reportsBeforeExpired + 1)
+  assert.equal(JSON.parse(calls.filter(([url]) => url.endsWith('/hsbc/status')).at(-1)[1].body).status, 'expired')
   // 模拟服务重连：即使快捷入口不在页面，也应重新验证并上报已登录主页。
   api.scripting.executeScript = async () => [{ result: { logout: true, tradingLink: false, expired: false } }]
   await vm.runInContext('recoverOpenBankPages(true)', context)
@@ -188,4 +189,97 @@ test('登录后完整数据自动同步，异常订单不写入且停止后不�
   context.finishBootstrap()
   await checking
   assert.equal(JSON.parse(calls.find(([url]) => url.endsWith('/refresh/during-bootstrap/result'))[1].body).ok, true)
+})
+
+test('扫码登录网银主页后默认开启 8 小时续签并保持主页面在美股投资组合', async () => {
+  const handlers = {}
+  const event = name => ({ addListener: fn => { handlers[name] = fn } })
+  const updateListeners = new Set()
+  const local = { backgroundEnabled: false, singleIdleSession: true }
+  const session = {}
+  const storage = data => ({
+    get: async keys => Object.fromEntries(keys.filter(key => key in data).map(key => [key, data[key]])),
+    set: async values => Object.assign(data, values),
+    remove: async key => { delete data[key] },
+  })
+  const tabs = new Map()
+  const dashboardTab = { id: 101, url: 'https://www.hsbc.com.hk/zh-hk/online/dashboard/', active: true, status: 'complete' }
+  tabs.set(dashboardTab.id, dashboardTab)
+  let next = 200
+  let usSelected = 0
+  const calls = []
+  const api = {
+    storage: { local: storage(local), session: storage(session), onChanged: event('change') },
+    runtime: { id: 'test-extension', onInstalled: event('install'), onStartup: event('startup'), onMessage: event('message') },
+    alarms: { clear: async () => {}, create: async () => {}, onAlarm: event('alarm') },
+    notifications: { create: () => {}, onClicked: event('notification') },
+    action: { openPopup: async () => {} },
+    tabs: {
+      onUpdated: { addListener: fn => updateListeners.add(fn), removeListener: fn => updateListeners.delete(fn) },
+      create: async ({ url, active = false }) => {
+        const finalUrl = url.includes('/stb/?pid=')
+          ? 'https://investments4.personal-banking.hsbc.com.hk/stb/zh-hk/portfolio'
+          : url
+        const tab = { id: next++, url: finalUrl, active, status: 'complete' }
+        tabs.set(tab.id, tab)
+        return tab
+      },
+      get: async id => { if (!tabs.has(id)) throw new Error('missing'); return tabs.get(id) },
+      update: async (id, props) => {
+        if (props.active) {
+          for (const t of tabs.values()) t.active = false
+        }
+        Object.assign(tabs.get(id), props)
+        return tabs.get(id)
+      },
+      remove: async id => { tabs.delete(id) },
+      query: async ({ url } = {}) => {
+        const all = [...tabs.values()]
+        if (!url) return all
+        const patterns = Array.isArray(url) ? url : [url]
+        return all.filter(tab => patterns.some(p => tab.url.startsWith(p.replace(/\*$/, ''))))
+      },
+      sendMessage: async (_id, message) => {
+        if (message.type === 'SELECT_US_MARKET') { usSelected++; return { ok: true } }
+        if (message.type === 'CHECK_HOLDINGS') return { ok: true, status: 'connected', page: 'holdings', complete: true, rawText: 'fixture' }
+        return { ok: true }
+      },
+    },
+  }
+  const context = vm.createContext({
+    chrome: api, URL, Date, setTimeout, clearTimeout, console,
+    fetch: async (url, options) => {
+      calls.push([url, options])
+      return { ok: true, json: async () => ({ ok: true }) }
+    },
+  })
+  for (const file of ['logic.js', 'background.js', 'debug-log.js', 'keepalive.js']) {
+    vm.runInContext(await readFile(new URL(`../${file}`, import.meta.url), 'utf8'), context)
+  }
+  context.importScripts = () => {}
+  vm.runInContext(await readFile(new URL('../service-worker.js', import.meta.url), 'utf8'), context)
+  const send = (message, sender = { id: 'test-extension' }) => new Promise(resolve => handlers.message(message, sender, resolve))
+
+  // 1. 首次扫码登录网银主页（模拟真实主页无可见 /stb/ 直链）：仍应自动开启 8 小时续签并进入美股投资组合作为唯一主页面。
+  await send({ type: 'DASHBOARD_CONNECTED', hasTradingLink: false }, { id: 'test-extension', tab: dashboardTab, frameId: 0, url: dashboardTab.url })
+  assert.equal(local.keepaliveHours, 8)
+  assert.ok(local.keepaliveUntil - Date.now() > 8 * 3600000 - 5000)
+  assert.equal(usSelected, 1)
+  assert.equal(tabs.has(101), false, '空闲收敛后应关闭旧网银主页')
+  const portfolioTab = [...tabs.values()].find(t => t.url.endsWith('/stb/zh-hk/portfolio'))
+  assert.ok(portfolioTab, '应保留美股投资组合主页面')
+  assert.equal(portfolioTab.active, true, '美股投资组合主页面应被激活')
+
+  // 2. 同会话手动停止续签后，重复上报登录不得重新开启。
+  await send({ type: 'STOP_KEEPALIVE' })
+  assert.equal(local.keepaliveUntil, 0)
+  await send({ type: 'STATUS', payload: { status: 'connected', page: 'holdings', diagnostic: '' } }, { id: 'test-extension', tab: portfolioTab, frameId: 0, url: portfolioTab.url })
+  assert.equal(local.keepaliveUntil, 0, '同会话手动停止续签后不得被覆盖')
+
+  // 3. 会话过期并重新登录后，再次自动开启 8 小时续签。
+  await send({ type: 'STATUS', payload: { status: 'expired', page: 'login', diagnostic: 'session_expired' } }, { id: 'test-extension', tab: portfolioTab, frameId: 0, url: portfolioTab.url })
+  assert.equal(session.sessionKeepaliveApplied, false)
+  await send({ type: 'STATUS', payload: { status: 'connected', page: 'holdings', diagnostic: '' } }, { id: 'test-extension', tab: portfolioTab, frameId: 0, url: portfolioTab.url })
+  assert.equal(local.keepaliveHours, 8)
+  assert.ok(local.keepaliveUntil - Date.now() > 8 * 3600000 - 5000)
 })

@@ -364,8 +364,33 @@
   if (typeof MutationObserver !== 'undefined' && /^\/stb\/zh-hk\//i.test(location.pathname)) {
     let lastStatus = ''
     let timer = null
+    let autoUsDone = false
+    const isVisible = node => node && (typeof node.getClientRects !== 'function' || node.getClientRects().length > 0)
+    const maybeSelectUsMarket = () => {
+      if (autoUsDone || !location.pathname.endsWith('/portfolio')) return
+      const market = document.querySelector?.('#tab_COMMON_MARKET_US')
+      if (!market) return
+      if (market.getAttribute?.('aria-selected') === 'true') {
+        autoUsDone = true
+        return
+      }
+      if (isVisible(market) && !market.dataset?.hsbcSelectRequested) {
+        // 投资组合页首次加载自动切至美国市场；后续若用户手动切其他市场不再抢焦点。
+        autoUsDone = true
+        if (market.dataset) market.dataset.hsbcSelectRequested = '1'
+        market.click?.()
+      }
+    }
+    if (typeof document.addEventListener === 'function') {
+      document.addEventListener('click', event => {
+        if (event?.isTrusted && event.target?.closest?.('[id^="tab_COMMON_MARKET_"]')) {
+          autoUsDone = true
+        }
+      }, true)
+    }
     const inspectLogin = () => {
       timer = null
+      maybeSelectUsMarket()
       let page = inspectDom().page
       const logoff = document.querySelector('[data-locale-key="COMMON_LOGOFF"]')
       const bodyText = document.body?.innerText || ''

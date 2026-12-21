@@ -24,7 +24,7 @@ const logLabels = {
   ws_connected: '本机服务工作通道已连接',
   ws_disconnected: '本机服务工作通道断开',
 }
-Object.assign(logLabels, { keepalive_started: '自动续签计时已启动', keepalive_stopped: '自动续签已手动停止', keepalive_expired: '自动续签已达到时长上限' })
+Object.assign(logLabels, { keepalive_started: '自动续签计时已启动', keepalive_stopped: '自动续签已手动停止', keepalive_expired: '自动续签已达到时长上限', primary_portfolio_opened: '已切换主页面至美股投资组合', bootstrap_failed: '切换美股投资组合失败' })
 for (const [mode, modeLabel] of [['auto', '自动'], ['manual', '手动']]) {
   for (const [kind, kindLabel] of [['holdings', '持仓'], ['orders', '订单']]) {
     for (const [result, resultLabel] of [['start', '开始读取'], ['ok', '读取完成'], ['incomplete', '读取结果不完整'], ['failed', '读取失败']]) {
@@ -135,10 +135,10 @@ $('#single-idle-session').addEventListener('change', async event => {
 })
 
 async function refreshKeepalive(updateSelection = true) {
-  const { keepaliveHours = 1, keepaliveUntil = 0 } = await chrome.storage.local.get(['keepaliveHours', 'keepaliveUntil'])
+  const { keepaliveHours = 8, keepaliveUntil = 0 } = await chrome.storage.local.get(['keepaliveHours', 'keepaliveUntil'])
   if (updateSelection) {
     const optionValues = [...$('#keepalive-hours').options].map(opt => opt.value)
-    $('#keepalive-hours').value = optionValues.includes(String(keepaliveHours)) ? String(keepaliveHours) : '1'
+    $('#keepalive-hours').value = optionValues.includes(String(keepaliveHours)) ? String(keepaliveHours) : '8'
   }
   const active = keepaliveUntil > Date.now()
   $('#keepalive-status').textContent = active ? `已启用，截止 ${new Date(keepaliveUntil).toLocaleString()}` : keepaliveUntil ? '已达到时长上限，请重新启动' : '自动续签已停止'

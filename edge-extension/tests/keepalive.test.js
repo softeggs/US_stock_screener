@@ -54,12 +54,13 @@ test('停止或到期时不安排点击，延迟结束时再次检查是否允�
   assert.equal(clicks, 0)
 })
 
-test('配置默认一小时并限制为一到十二个整小时，且能提取弹窗倒计时元信息', () => {
-  const { durationHours, activeUntil, inspectPrompt } = globalThis.HsbcKeepAlive
-  assert.equal(durationHours(undefined), 1)
+test('配置默认八小时并限制为一到十二个整小时，且能提取弹窗倒计时元信息', () => {
+  const { durationHours, activeUntil, inspectPrompt, DEFAULT_KEEPALIVE_HOURS } = globalThis.HsbcKeepAlive
+  assert.equal(DEFAULT_KEEPALIVE_HOURS, 8)
+  assert.equal(durationHours(undefined), 8)
   assert.equal(durationHours(12), 12)
-  assert.equal(durationHours(13), 1)
-  assert.equal(durationHours(1.5), 1)
+  assert.equal(durationHours(13), 8)
+  assert.equal(durationHours(1.5), 8)
   assert.equal(activeUntil(1000, 4), 14401000)
 
   const body = {}

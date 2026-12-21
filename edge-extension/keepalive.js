@@ -4,7 +4,8 @@
   const controlLabel = control => normalize(control.innerText || control.value || control.getAttribute?.('aria-label'))
   const bankLabel = '保持登入狀態'
   const investmentLabel = '是的，保持繼續登入'
-  const durationHours = value => Number.isInteger(value) && value >= 1 && value <= 12 ? value : 1
+  const DEFAULT_KEEPALIVE_HOURS = 8
+  const durationHours = value => Number.isInteger(value) && value >= 1 && value <= 12 ? value : DEFAULT_KEEPALIVE_HOURS
   const activeUntil = (now, hours) => now + durationHours(hours) * 3600000
 
   function isDashboard(url) {
@@ -105,7 +106,7 @@
     }
   }
 
-  globalThis.HsbcKeepAlive = { inspectPrompt, findButton, createMonitor, durationHours, activeUntil, isDashboard, isHsbcPage }
+  globalThis.HsbcKeepAlive = { inspectPrompt, findButton, createMonitor, DEFAULT_KEEPALIVE_HOURS, durationHours, activeUntil, isDashboard, isHsbcPage }
   if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') return
   const visible = node => node.getClientRects().length > 0 && getComputedStyle(node).visibility === 'visible' && getComputedStyle(node).display !== 'none'
   const log = (event, data) => { void chrome.runtime.sendMessage({ type: 'DEBUG_LOG', event, data }).catch(() => {}) }

@@ -167,7 +167,7 @@ async function configureKeepaliveExpiry() {
   }
 }
 
-// 旧版本默认持续运行；升级时只建立一次默认一小时期限，之后重启不延长。
+// 旧版本默认持续运行；升级时建立默认八小时期限，之后重启不延长。
 const keepaliveReady = (async () => {
   const state = await chrome.storage.local.get(['keepaliveUntil', 'keepaliveHours'])
   if (!Object.hasOwn(state, 'keepaliveUntil')) {
@@ -177,6 +177,24 @@ const keepaliveReady = (async () => {
   }
   await configureKeepaliveExpiry()
 })()
+
+async function ensureLoginKeepalive(reason = 'login_auto_8h') {
+  await keepaliveReady
+  const { sessionKeepaliveApplied = false } = await chrome.storage.session.get(['sessionKeepaliveApplied'])
+  if (sessionKeepaliveApplied) return false
+  await chrome.storage.session.set({ sessionKeepaliveApplied: true })
+  const hours = HsbcKeepAlive.DEFAULT_KEEPALIVE_HOURS
+  const targetUntil = HsbcKeepAlive.activeUntil(Date.now(), hours)
+  const { keepaliveUntil = 0 } = await chrome.storage.local.get(['keepaliveUntil'])
+  // 每次会话首次确认登录时默认开启 8 小时续签，且不缩短用户已手动设定的更长时长。
+  if (keepaliveUntil < targetUntil) {
+    await chrome.storage.local.set({ keepaliveHours: hours, keepaliveUntil: targetUntil })
+    await debugLog.add('keepalive_started', { reason }).catch(() => {})
+    await configureKeepaliveExpiry()
+    return true
+  }
+  return false
+}
 
 async function trackCollection(mode, kind, operation, isValid) {
   const log = event => debugLog.add(`${mode}_${kind}_${event}`).catch(() => {})
@@ -685,25 +703,44 @@ async function bootstrapFromDashboard(sender, hasTradingLink = true) {
   let url
   try { url = new URL(sender.url) } catch { return }
   if (sender.id !== chrome.runtime.id || !Number.isInteger(sender.tab?.id) || sender.frameId !== 0 || url.origin !== 'https://www.hsbc.com.hk' || !url.pathname.startsWith('/zh-hk/online/')) return
-  // 主页已出现银行的登出入口时先上报登录，股票页面的准备和采集独立进行。
+  // 主页已出现银行的登出入口时先上报登录并自动开启 8 小时续签。
   await reportStatus({ status: 'connected', page: 'other', diagnostic: 'dashboard_authenticated' }).catch(() => undefined)
-  if (!hasTradingLink) return
+  await ensureLoginKeepalive('dashboard_login').catch(() => undefined)
+  const isDashboardPage = HsbcKeepAlive.isDashboard(url)
+  // 真实网银主页不一定包含可见的 /stb/ 直链；已确认登录且位于主页时也应经固定入口切换至美股投资组合。
+  if (!hasTradingLink && !isDashboardPage) return
   const { backgroundEnabled } = await getSettings()
-  const { bankLoggedIn } = await chrome.storage.session.get(['bankLoggedIn'])
-  if (!backgroundEnabled || bankLoggedIn || bootstrapRunning) return
+  const { bankLoggedIn, ownedTabs = {} } = await chrome.storage.session.get(['bankLoggedIn', 'ownedTabs'])
+  // 扫码登录落在网银主页时，即使未启用后台检查也自动进入美股投资组合作为主页面。
+  if ((!backgroundEnabled && !isDashboardPage) || bankLoggedIn || bootstrapRunning) return
+  const ownedIds = new Set(Object.values(ownedTabs || {}).filter(Number.isInteger))
+  const existingPortfolio = (await targetTabs().catch(() => [])).find(tab => !ownedIds.has(tab.id))
+  if (existingPortfolio) {
+    try {
+      await HsbcBackground.sendWhenReady(() => chrome.tabs.sendMessage(existingPortfolio.id, { type: 'SELECT_US_MARKET' }))
+    } catch { /* 页面尚未注入脚本时交由内容脚本自动选中美国市场。 */ }
+    await recordObservedTab(existingPortfolio.id)
+    if (isDashboardPage) await chrome.tabs.update(existingPortfolio.id, { active: true }).catch(() => undefined)
+    await chrome.storage.session.set({ bankLoggedIn: true })
+    if (backgroundEnabled) await runBackgroundCheck()
+    else await reportStatus({ status: 'connected', page: 'holdings', diagnostic: '' }).catch(() => undefined)
+    void enforceSingleIdleSession('after_bootstrap').catch(() => {})
+    return
+  }
+  const mustStayBackground = backgroundEnabled === true
   bootstrapRunning = (async () => {
     let id
     try {
       // 避免退出登录时尚未结束的旧采集与初始化流程互相关闭页面。
       if (backgroundRunning) await backgroundRunning.catch(() => undefined)
-      await requireBackgroundEnabled()
+      if (mustStayBackground) await requireBackgroundEnabled()
       // 与主页“股票交易状况”入口一致，先初始化交易平台会话再访问深层页面。
       const tab = await chrome.tabs.create({ url: `${TARGET_ORIGIN}/stb/?pid=GSP_HK_X_STOCKTRADING_QL`, active: false })
       id = tab.id
       if (!Number.isInteger(id)) throw new Error('无法打开股票交易入口')
       await chrome.storage.session.set({ ownedTabs: { bootstrap: id } })
       for (let i = 0; i < 120; i++) {
-        await requireBackgroundEnabled()
+        if (mustStayBackground) await requireBackgroundEnabled()
         const current = await chrome.tabs.get(id)
         if (HsbcBackground.isSessionRedirect(current.url)) throw HsbcBackground.navigationError(current.url)
         if (current.url?.startsWith(`${TARGET_ORIGIN}/stb/zh-hk/portfolio`)) {
@@ -714,18 +751,32 @@ async function bootstrapFromDashboard(sender, hasTradingLink = true) {
           if (!selected?.ok) throw new Error(selected?.error || '初始化时无法切换美国市场')
           const ready = await HsbcBackground.inspectWhenReady(() => sendReady({ type: 'CHECK_HOLDINGS' }))
           if (!ready?.ok || ready.status !== 'connected') throw new Error(ready?.diagnostic || '股票交易平台尚未准备完成')
-          await chrome.tabs.remove(id)
+          // 将已完成美国市场切换的投资组合页保留为主会话页，避免退回网银主页。
+          const primaryTabId = id
           id = null
           await chrome.storage.session.remove('ownedTabs')
+          await recordObservedTab(primaryTabId)
+          await chrome.tabs.update(primaryTabId, { active: true }).catch(() => undefined)
           await chrome.storage.session.set({ bankLoggedIn: true })
-          await runBackgroundCheck()
+          await debugLog.add('primary_portfolio_opened', {
+            page: 'holdings',
+            host: 'investments4.personal-banking.hsbc.com.hk',
+            path: '/stb/zh-hk/portfolio',
+            ...(await collectTabContext()),
+          }).catch(() => {})
+          if (mustStayBackground) await runBackgroundCheck()
+          else await reportStatus({ status: 'connected', page: 'holdings', diagnostic: '' }).catch(() => undefined)
           return
         }
         await new Promise(resolve => setTimeout(resolve, 250))
       }
       throw new Error('股票交易平台初始化超时')
     } catch (error) {
-      await chrome.storage.session.set({ bankLoggedIn: false })
+      await debugLog.add('bootstrap_failed', { reason: String(error?.message || error), ...(await collectTabContext()) }).catch(() => {})
+      await chrome.storage.session.set({
+        bankLoggedIn: false,
+        ...(error?.code === 'session_expired' ? { sessionKeepaliveApplied: false } : {}),
+      })
       await chrome.storage.local.set({ backgroundError: String(error?.message || error) })
       await reportStatus(error?.code === 'session_expired'
         ? { status: 'expired', page: 'login', diagnostic: 'session_expired' }
@@ -738,7 +789,7 @@ async function bootstrapFromDashboard(sender, hasTradingLink = true) {
   })()
   try { await bootstrapRunning } finally {
     bootstrapRunning = null
-    void enforceSingleIdleSession('after_bootstrap').catch(() => {})
+    await enforceSingleIdleSession('after_bootstrap').catch(() => {})
   }
 }
 
@@ -761,7 +812,10 @@ async function performBackgroundCheck() {
       }).catch(() => {})
       // 保留用户的启用选择；重新检测到登录后才恢复检查。
       await chrome.storage.local.set({ backgroundError: message, lastResult: null, orderResult: null })
-      await chrome.storage.session.set({ bankLoggedIn: false })
+      await chrome.storage.session.set({
+        bankLoggedIn: false,
+        ...(error?.code === 'session_expired' ? { sessionKeepaliveApplied: false } : {}),
+      })
       await reportStatus(error?.code === 'session_expired'
         ? { status: 'expired', page: 'login', diagnostic: 'session_expired' }
         : { status: 'unknown', page: 'unknown', diagnostic: 'background_check_failed' }).catch(() => undefined)
@@ -807,8 +861,12 @@ async function handlePageStatus(payload, sender) {
   if (connected) {
     const { bankObservedTabs = [] } = await chrome.storage.session.get(['bankObservedTabs'])
     if (!bankObservedTabs.includes(sender.tab.id)) await chrome.storage.session.set({ bankObservedTabs: [...bankObservedTabs, sender.tab.id].slice(-50) })
+    await ensureLoginKeepalive('portfolio_login').catch(() => undefined)
   }
-  await chrome.storage.session.set({ bankLoggedIn: connected })
+  await chrome.storage.session.set({
+    bankLoggedIn: connected,
+    ...(payload.status === 'expired' ? { sessionKeepaliveApplied: false } : {}),
+  })
   await reportStatus(payload).catch(() => undefined)
   const { backgroundEnabled } = await getSettings()
   if (connected && !bankLoggedIn && backgroundEnabled) await runBackgroundCheck()
@@ -897,12 +955,12 @@ async function inspectOpenBankPages(statusOnly) {
       }
       if (origin === 'https://www.hsbc.com.hk' && (evidence.tradingLink || /^\/zh-hk\/online\/dashboard\/?$/.test(new URL(tab.url).pathname))) {
         await recordObservedTab(tab.id)
-        dashboard = { sender, tradingLink: evidence.tradingLink }
+        dashboard = { sender, tradingLink: evidence.tradingLink, isDashboard: HsbcKeepAlive.isDashboard(new URL(tab.url)) }
       }
     } catch { /* 页面切换或本机服务未就绪时，由下一轮重新检查。 */ }
   }
   if (dashboard) {
-    if (!statusOnly && dashboard.tradingLink) await bootstrapFromDashboard(dashboard.sender)
+    if (!statusOnly && (dashboard.tradingLink || dashboard.isDashboard)) await bootstrapFromDashboard(dashboard.sender, dashboard.tradingLink)
     else await reportStatus({ status: 'connected', page: 'other',
       diagnostic: bootstrapRunning ? 'trading_platform_initializing' : bankLoggedIn ? 'dashboard_trading_ready' : 'dashboard_authenticated' })
     void enforceSingleIdleSession('dashboard_scan').catch(() => {})
@@ -930,7 +988,7 @@ chrome.tabs.onUpdated.addListener((tabId, change) => {
       reason: 'tab_redirected_to_auth_or_logoff',
       ...tabCtx,
     }).catch(() => {})
-    await chrome.storage.session.set({ bankLoggedIn: false, bankObservedTabs: bankObservedTabs.filter(id => id !== tabId) })
+    await chrome.storage.session.set({ bankLoggedIn: false, sessionKeepaliveApplied: false, bankObservedTabs: bankObservedTabs.filter(id => id !== tabId) })
     await reportStatus({ status: 'expired', page: 'login', diagnostic: 'session_expired' })
   })().catch(() => undefined)
 })
