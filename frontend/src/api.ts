@@ -262,6 +262,114 @@ export interface WarehouseCoverageItem {
   min_date: string | null; max_date: string | null; updated_at: string
 }
 
+export type ReplayPoolPreset = 'core13' | 'core14' | 'all25' | 'custom'
+export type ReplayOffensiveRuleId = 'boll_rsi_resonance' | 'platform_breakout'
+
+export interface ReplayStrategyRuleSpec {
+  rule_id: string; role: string; name: string; version: string; interval: string
+  summary: string; params: Record<string, string | number | boolean>
+}
+export interface ReplayStrategySpec {
+  name: string; version: string; model_included: boolean
+  execution_model: string; exit_policy: string
+  rules: ReplayStrategyRuleSpec[]
+}
+export interface ReplayPoolItem {
+  id: ReplayPoolPreset; label: string; description: string; symbols: string[]
+}
+export interface RuleReplayMeta {
+  warehouse_exists: boolean; warehouse_path: string
+  min_date: string | null; max_date: string | null
+  default_start_date: string; default_end_date: string
+  available_symbols_count: number
+  pools: ReplayPoolItem[]
+  stored_rules: Array<{ rule_id: string; rule_name: string; stored: boolean; enabled: boolean; scope: string | null }>
+  strategy_spec: ReplayStrategySpec
+}
+export interface RuleReplayRequest {
+  pool: ReplayPoolPreset; symbols?: string[]; start_date?: string; end_date?: string
+  fee_bps?: number; max_slots?: number; enabled_rules?: ReplayOffensiveRuleId[]
+  include_defense_guard?: boolean; include_event_guard?: boolean
+}
+export interface ReplayTrade {
+  trade_id: string; symbol: string; rule_id: ReplayOffensiveRuleId; rule_name: string
+  signal_time: number; signal_date: string; entry_time: number; entry_date: string; entry_price: number
+  exit_time: number; exit_date: string; exit_price: number
+  exit_reason: string; exit_reason_label: string
+  bars_held: number; holding_days: number
+  gross_pnl_pct: number; fee_pct: number; net_pnl_pct: number
+  is_win: boolean; is_open_at_end: boolean
+  hard_stop: number; target_line: number; final_exit_line: number
+  mfe_pct: number; mae_pct: number; gap_slippage_pct: number; activated: boolean
+  daily_trend_bull: boolean | null; qqq_bull: boolean | null
+  box_high: number | null; box_low: number | null; vol_ratio: number | null; change_pct: number | null
+  defense_warnings: string[]; event_warnings: string[]; portfolio_accepted: boolean
+  attribution_code: string; attribution_label: string; attribution_detail: string
+}
+export interface ReplayTimelineEvent {
+  event_id: string; symbol: string; time: number; date_label: string
+  event_type: 'ENTRY' | 'EXIT_WIN' | 'EXIT_LOSS' | 'DEFENSE_WARN' | 'EVENT_WARN'
+  rule_id: string; rule_name: string; price: number | null
+  title: string; detail: string; pnl_pct: number | null; trade_id: string | null
+  severity: 'info' | 'win' | 'loss' | 'warn'
+}
+export interface ReplayAttributionItem {
+  code: string; label: string; count: number; share_pct: number
+  avg_pnl_pct: number; total_pnl_pct: number; detail: string
+}
+export interface ReplayRuleStats {
+  rule_id: string; rule_name: string; trade_count: number; win_count: number; loss_count: number
+  win_rate_pct: number; profit_factor: number | null; avg_pnl_pct: number
+  total_simple_pnl_pct: number; avg_win_pct: number; avg_loss_pct: number
+  avg_holding_days: number; max_win_pct: number | null; max_loss_pct: number | null
+}
+export interface ReplaySymbolStats {
+  symbol: string; trade_count: number; win_count: number; loss_count: number
+  boll_count: number; breakout_count: number; win_rate_pct: number
+  profit_factor: number | null; avg_pnl_pct: number; total_simple_pnl_pct: number
+  max_win_pct: number | null; max_loss_pct: number | null
+  defense_warn_count: number; event_warn_count: number
+}
+export interface ReplayMonthlyStats {
+  month: string; trade_count: number; win_count: number; loss_count: number
+  win_rate_pct: number; avg_pnl_pct: number; total_simple_pnl_pct: number
+}
+export interface ReplayEquityPoint {
+  time: number; date: string; equity: number; return_pct: number; drawdown_pct: number; active_slots: number
+}
+export interface ReplayBenchmarkPoint {
+  time: number; date: string; return_pct: number
+}
+export interface ReplaySummary {
+  total_trades: number; win_count: number; loss_count: number
+  open_at_end_count: number; overlapped_signal_count: number
+  months_covered: number; monthly_frequency: number
+  win_rate_pct: number; profit_factor: number | null; payoff_ratio: number | null
+  avg_pnl_pct: number; avg_win_pct: number; avg_loss_pct: number
+  total_simple_pnl_pct: number; max_win_pct: number | null; max_loss_pct: number | null
+  avg_holding_days: number; portfolio_accepted_trades: number; portfolio_skipped_trades: number
+  portfolio_total_return_pct: number; portfolio_max_drawdown_pct: number
+  benchmark_return_pct: number; benchmark_symbol: string
+  rule_breakdown: ReplayRuleStats[]
+  exit_reason_breakdown: Array<{ exit_reason: string; label: string; count: number; share_pct: number; avg_pnl_pct: number; min_pnl_pct: number; max_pnl_pct: number }>
+  win_attribution_breakdown: ReplayAttributionItem[]
+  loss_attribution_breakdown: ReplayAttributionItem[]
+  monthly_breakdown: ReplayMonthlyStats[]
+}
+export interface RuleReplayResult {
+  strategy_spec: ReplayStrategySpec; pool: ReplayPoolPreset; symbols: string[]
+  start_date: string; end_date: string; fee_bps: number; max_slots: number
+  enabled_rules: ReplayOffensiveRuleId[]; include_defense_guard: boolean; include_event_guard: boolean
+  summary: ReplaySummary; symbol_stats: ReplaySymbolStats[]
+  equity_curve: ReplayEquityPoint[]; benchmark_curve: ReplayBenchmarkPoint[]
+  trades: ReplayTrade[]; events: ReplayTimelineEvent[]; warnings: string[]
+}
+export interface RuleReplayKlineResult {
+  symbol: string; interval: '1h' | '1d'; start_date: string; end_date: string
+  bars: Array<{ time: number; open: number; high: number; low: number; close: number; volume: number }>
+  indicators: Record<string, Array<{ time: number; value: number }>>
+}
+
 export async function api<T>(path: string, method = 'GET', body?: object, signal?: AbortSignal): Promise<T> {
   const response = await fetch(`/api${path}`, {
     method, signal, headers: body ? { 'Content-Type': 'application/json' } : undefined,

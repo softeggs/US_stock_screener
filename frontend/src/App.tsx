@@ -23,6 +23,7 @@ const RulesPage = lazy(() => import('./components/RulesPage'))
 const ScannerPage = lazy(() => import('./components/ScannerPage'))
 const StrategyPage = lazy(() => import('./components/StrategyPage'))
 const ReviewPage = lazy(() => import('./components/ReviewPage'))
+const RuleReplayPage = lazy(() => import('./components/RuleReplayPage'))
 
 const PageFallback = () => (
   <div className="mx-auto max-w-[1600px] p-6">
@@ -484,6 +485,10 @@ export default function App() {
       ) : activePage === 'review' ? (
         <Suspense fallback={<PageFallback />}>
           <ReviewPage theme={desktop ? desktopTheme : 'dark'} notify={notify} />
+        </Suspense>
+      ) : activePage === 'rule-replay' ? (
+        <Suspense fallback={<PageFallback />}>
+          <RuleReplayPage theme={desktop ? desktopTheme : 'dark'} colorScheme={settings.color_scheme} notify={notify} />
         </Suspense>
       ) : (
         <main className="workspace mx-auto grid max-w-[1920px] gap-4 p-4">

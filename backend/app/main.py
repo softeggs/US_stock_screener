@@ -26,6 +26,7 @@ from .hsbc_profit import ExecutionDetail
 from .hsbc_refresh import HsbcRefreshQueue
 from .market_data import MarketData, test_proxy
 from .ras_relay import ORIGIN, ConfirmationDraft, RelayPublisher, RelayTargets, credential
+from .rule_replay import RuleReplayKlineResult, RuleReplayRequest, RuleReplayResult, RuleReplayService
 from .mcp_server import ScreenerService, create_mcp_server
 from .schemas import (
     ActiveViewState, AlertCreate, AlertEvent, AlertItem, AppSettings, CandleSeries, CrossPredictionResult, CrossPredictorConfig,
@@ -80,6 +81,7 @@ def create_app(
         hsbc_status,
         quant_service=quant_service,
     )
+    rule_replay = RuleReplayService(storage=storage)
     mcp_server = create_mcp_server(screener_service)
     mcp_http_app = mcp_server.streamable_http_app()
 
@@ -251,6 +253,7 @@ def create_app(
     app.add_middleware(CORSMiddleware, allow_origins=[*ORIGINS, *([allowed_extension_origin] if allowed_extension_origin else [])], allow_methods=['GET', 'POST', 'PUT', 'DELETE'], allow_headers=['Content-Type'])
     app.mount('/mcp', mcp_http_app)
     app.state.hsbc_status = hsbc_status
+    app.state.rule_replay = rule_replay
 
     @app.get('/api/health')
     def health() -> dict[str, str]:
@@ -312,6 +315,38 @@ def create_app(
             raise HTTPException(404,'未知看盘规则') from exc
         except ValueError as exc:
             raise HTTPException(422,str(exc)) from exc
+
+    @app.get('/api/rule-replay/meta')
+    def get_rule_replay_meta() -> dict[str, Any]:
+        return app.state.rule_replay.meta()
+
+    @app.post('/api/rule-replay/run', response_model=RuleReplayResult)
+    def run_rule_replay(payload: RuleReplayRequest) -> RuleReplayResult:
+        try:
+            return app.state.rule_replay.run(payload)
+        except FileNotFoundError as exc:
+            raise HTTPException(503, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @app.get('/api/rule-replay/kline', response_model=RuleReplayKlineResult)
+    def get_rule_replay_kline(
+        symbol: Symbol,
+        interval: str = Query(default='1h', pattern='^(1h|1d)$'),
+        start_date: str | None = None,
+        end_date: str | None = None,
+    ) -> RuleReplayKlineResult:
+        try:
+            return app.state.rule_replay.kline_payload(
+                symbol=symbol,
+                interval=interval,  # type: ignore[arg-type]
+                start_date=start_date,
+                end_date=end_date,
+            )
+        except FileNotFoundError as exc:
+            raise HTTPException(503, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
 
     @app.get('/api/defense-lines/scan', response_model=list[DefenseLineEvaluation])
     async def scan_defense_lines_api(interval: DefenseInterval | None = Query(default=None)) -> list[DefenseLineEvaluation]:

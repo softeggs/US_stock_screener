@@ -15,6 +15,7 @@ const PAGES: Array<{ id: AppPage; label: string; hint: string }> = [
   { id: 'terminal', label: '前往：看盘主终端', hint: '行情、K 线与汇丰工作区' },
   { id: 'scanner', label: '前往：多规则批量扫描', hint: '多规则共振选股与一键图上叠加' },
   { id: 'rules', label: '前往：看盘规则', hint: '配置、草稿试扫与触发历史' },
+  { id: 'rule-replay', label: '前往：历史规则分析', hint: '2+2 纯规则近两年 K 线路径回放与盈亏解读' },
   { id: 'notifications', label: '前往：通知中心', hint: '价格预警、防线与推送历史' },
   { id: 'strategy', label: '前往：实时模拟策略', hint: '宏观温度与纯净模拟沙盒' },
   { id: 'review', label: '前往：模型复盘与回测', hint: '历史验证、证据审计与归因' },

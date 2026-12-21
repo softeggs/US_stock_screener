@@ -1,7 +1,7 @@
 import { memo } from 'react'
-import { Activity, BellRing, Compass, Home, Plus, ScanSearch, SlidersHorizontal, type LucideIcon } from 'lucide-react'
+import { Activity, BellRing, Compass, History, Home, Plus, ScanSearch, SlidersHorizontal, type LucideIcon } from 'lucide-react'
 
-export type AppPage = 'terminal' | 'notifications' | 'scanner' | 'strategy' | 'review' | 'rules'
+export type AppPage = 'terminal' | 'notifications' | 'scanner' | 'strategy' | 'review' | 'rules' | 'rule-replay'
 
 interface NavItem {
   id: AppPage | `slot-${number}`
@@ -19,6 +19,7 @@ const NAV_ITEMS: readonly NavItem[] = [
   { id: 'strategy', label: '策略', icon: Activity, implemented: true, hint: '实时开盘模拟测试与宏观温度' },
   { id: 'review', label: '复盘', icon: Compass, implemented: true, hint: '模型历史验证、多版本对比与白盒归因' },
   { id: 'rules', label: '规则', icon: SlidersHorizontal, implemented: true, hint: '看盘提示规则' },
+  { id: 'rule-replay', label: '回放', icon: History, implemented: true, hint: '2+2 固化纯规则近两年历史回放与盈亏分析' },
 ]
 
 export default memo(function GlassNavPill({
