@@ -629,6 +629,78 @@ export default memo(function ReviewPage({
             </section>
           )}
 
+          {/* 回测证据与前视审计（Phase 4） */}
+          {activeResult?.evidence && (
+            <details className="panel p-4 text-xs">
+              <summary className="flex cursor-pointer flex-wrap items-center justify-between gap-2 font-semibold text-slate-100">
+                <span className="inline-flex items-center gap-2">
+                  <ShieldCheck size={15} className="text-[#beb3ff]" /> 回测证据与前视审计 · {activeResult.model_version}
+                  {(() => {
+                    const st = activeResult.evidence?.causality_audit?.status ?? 'unknown'
+                    const badge = st === 'passed'
+                      ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                      : st === 'leakage_detected'
+                        ? 'border-rose-500/50 bg-rose-500/15 text-rose-300'
+                        : st === 'nondeterministic'
+                          ? 'border-amber-500/50 bg-amber-500/15 text-amber-200'
+                          : 'border-slate-600 bg-slate-800/60 text-slate-300'
+                    const label = st === 'passed'
+                      ? '前视抽检通过'
+                      : st === 'leakage_detected'
+                        ? '检测到未来依赖'
+                        : st === 'nondeterministic'
+                          ? '输出非确定性'
+                          : '样本不足跳过'
+                    return <span className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${badge}`}>{label}</span>
+                  })()}
+                </span>
+                <button
+                  type="button"
+                  className="button !py-1 text-[11px]"
+                  onClick={event => {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    const blob = new Blob([JSON.stringify(activeResult.evidence, null, 2)], { type: 'application/json' })
+                    const url = URL.createObjectURL(blob)
+                    const a = document.createElement('a')
+                    a.href = url
+                    a.download = `evidence-${activeResult.run_id}.json`
+                    a.click()
+                    URL.revokeObjectURL(url)
+                  }}
+                >
+                  导出证据 JSON
+                </button>
+              </summary>
+              <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                <div className="rounded-lg border border-white/[0.08] bg-black/25 p-2">
+                  <div className="text-slate-400">数据指纹 (SHA-256)</div>
+                  <div className="mt-0.5 font-mono text-slate-200">{activeResult.evidence.data_digest?.sha256?.slice(0, 16) ?? '—'}</div>
+                </div>
+                <div className="rounded-lg border border-white/[0.08] bg-black/25 p-2">
+                  <div className="text-slate-400">权重指纹</div>
+                  <div className="mt-0.5 font-mono text-slate-200">{activeResult.evidence.weights_sha256?.slice(0, 16) ?? '—'}</div>
+                </div>
+                <div className="rounded-lg border border-white/[0.08] bg-black/25 p-2">
+                  <div className="text-slate-400">参数指纹</div>
+                  <div className="mt-0.5 font-mono text-slate-200">{activeResult.evidence.params_sha256 ?? '—'}</div>
+                </div>
+                <div className="rounded-lg border border-white/[0.08] bg-black/25 p-2">
+                  <div className="text-slate-400">覆盖标的 / 柱数</div>
+                  <div className="mt-0.5 font-mono text-slate-200">
+                    {activeResult.evidence.data_digest?.symbols ?? 0} 只 / {activeResult.evidence.data_digest?.rows ?? 0} 根
+                  </div>
+                </div>
+              </div>
+              {activeResult.evidence.causality_audit?.message && (
+                <p className="mt-2 text-slate-300">{activeResult.evidence.causality_audit.message}</p>
+              )}
+              {activeResult.evidence.window_note && (
+                <p className="mt-1 text-amber-300">{activeResult.evidence.window_note}</p>
+              )}
+            </details>
+          )}
+
           {/* 净值曲线 + 水下回撤 */}
           <section className="panel space-y-3 p-4">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">

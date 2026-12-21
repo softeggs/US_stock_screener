@@ -115,6 +115,41 @@ export default memo(function StrategyPage({
 
   return (
     <div className="mx-auto max-w-[1920px] space-y-4 p-4">
+      {portfolio?.halt_reason && (
+        <section role="alert" className="panel space-y-2 !border-amber-500/60 !bg-amber-500/10 p-4 text-xs text-amber-100">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-semibold text-amber-200">
+              <ShieldAlert size={16} /> 模拟盘指纹变更熔断已暂停
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                className="button"
+                disabled={busy}
+                onClick={() => void (async () => {
+                  setBusy(true)
+                  try {
+                    const updated = await api<LivePortfolioSnapshot>('/quant/live/session/confirm-snapshot?session_id=default-live', 'POST')
+                    setPortfolio(updated)
+                    notify('已确认新模型指纹快照并解除熔断')
+                  } catch (error) {
+                    notify(errorText(error))
+                  } finally {
+                    setBusy(false)
+                  }
+                })()}
+              >
+                确认新快照并解除熔断
+              </button>
+              <button type="button" className="button" disabled={busy} onClick={() => void controlSession('reset')}>
+                重置模拟盘
+              </button>
+            </div>
+          </div>
+          <p>{portfolio.halt_reason}</p>
+          {portfolio.weights_sha256 && <p className="font-mono text-[11px] text-amber-200/80">原冻结指纹：{portfolio.weights_sha256.slice(0, 12)}</p>}
+        </section>
+      )}
       {/* 顶部三层大盘宏观温度矩阵 */}
       <section className="panel space-y-3 p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -125,6 +160,11 @@ export default memo(function StrategyPage({
             <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-0.5 text-xs font-medium text-emerald-300">
               <ShieldCheck size={13} /> 100% 物理隔离汇丰真实交易 · 零费率纯净沙盒
             </span>
+            {portfolio?.weights_sha256 && (
+              <span className="rounded-full border border-white/10 bg-white/[0.04] px-2.5 py-0.5 font-mono text-[11px] text-slate-300" title={`冻结指纹：${portfolio.weights_sha256}`}>
+                指纹 {portfolio.weights_sha256.slice(0, 12)}
+              </span>
+            )}
             {regime && (
               <span className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-semibold ${regimeBadgeClass}`}>
                 {regime.regime_label_cn} · 仓位系数 {Math.round(regime.position_scale * 100)}%

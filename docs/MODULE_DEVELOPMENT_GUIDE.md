@@ -30,7 +30,8 @@
 | --- | --- |
 | `GET /api/watch-rules` | 列出规则定义及当前配置。 |
 | `PUT /api/watch-rules/{rule_id}` | 校验并保存指定规则配置。 |
-| `POST /api/watch-rules/{rule_id}/scan` | 无事件副作用的试扫。 |
+| `POST /api/watch-rules/{rule_id}/scan` | 无事件副作用的试扫（支持传入可选 `draft_config` 预览未保存草稿）。 |
+| `POST /api/watch-rules/scan-batch` | 多规则共享切片批量试扫与共振排序，不写入触发历史。 |
 | `GET /api/watch-rules/events` | 读取本机触发历史。 |
 | `QuoteUpdate.rule_events` | 有看盘连接时，由独立约 60 秒扫描循环写入和推送新增事件；无新增时不重复推送历史。 |
 | `screener_list_watch_rules`、`screener_scan_watch_rules` | HTTP MCP 与 Stdio MCP 的只读规则工具；Stdio 通过 `/api/mcp/watch-rules` 和 `/api/mcp/watch-rules/scan` 桥接。本体与 REST、WS 共用后端规则逻辑。 |
@@ -51,7 +52,7 @@
 - **试扫与实时。** 明确指定 `rule_id` 可对关闭规则试扫；它不落事件表、不外发。显式 Mock 可试扫，不产出扩展实时事件。`scope='all'` 是自选与正持仓并集，去重后最多 50 只；不代表全市场。
 - **幂等与版本。** 事件键为 `(rule_id, version, symbol, interval, closed_ts, stage)`，冷却按 `(rule_id, symbol, stage)` 和 `cooldown_minutes` 执行。改变计算口径、触发阶段语义或其他影响解释的行为时递增规则 `version`，保留旧事件口径，不重写历史。
 - **既有监控的例外。** `defense_lines` 只读写 `notification_settings.defense_lines`，不双写 `watch_rule_configs`；既有 Ras 自动告警不迁移，也不在 `WatchRuleEngine.live_events()` 重复触发。
-- **已知并发限制。** 异步扫描返回后会重查 `enabled`，并读取当前冷却配置；没有对扫描中途变化的规则参数或标的池进行版本校验。若要保证保存后旧配置命中绝不落库，需要补配置快照校验和竞态测试。
+- **并发快照保护。** `WatchRuleEngine` 在扫描开始时为每条规则计算 `config_digest` 快照指纹；`live_events()` 落库前同时校验 `enabled` 与指纹未变化，丢弃扫描途中参数或范围被修改的陈旧命中。
 - **操作边界。** 扩展命中只在本机展示。禁止接入未授权的 Ras 外发、操作汇丰网银或凭证、自动下单。参考价位不能当作实际成交价格，历史结果不能当作收益承诺。
 
 ## 模型模块变更

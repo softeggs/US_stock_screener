@@ -33,6 +33,7 @@ from .schemas import (
     DefenseLineEvaluation,
     DefenseLineEvent,
     Interval,
+    WatchRuleEvent,
 )
 
 if TYPE_CHECKING:
@@ -141,6 +142,45 @@ DEFENSE_TITLES: dict[str, str] = {
     'PRE_BREAK_YELLOW': '知行黄线边界预警',
     'BROKEN_YELLOW': '跌破知行黄线报警（走弱）',
 }
+
+
+def format_watch_rule_event(event: WatchRuleEvent, request_id: str, route: dict[str, Any]) -> dict[str, Any]:
+    """将已触发的看盘规则事件格式化为 Ras 手机通知正文（仅含公开行情与参考价位）。"""
+    hit = event.hit
+    d = hit.details
+    at = event.triggered_at.astimezone(BEIJING).strftime('%m-%d %H:%M:%S')
+    lines = [
+        f'周期：{hit.interval} · 数据源：{hit.source.upper()} · {at} 北京时间',
+    ]
+    ref = d.get('reference_price')
+    if isinstance(ref, (int, float)) and not isinstance(ref, bool) and isfinite(ref):
+        lines.append(f'参考价：{ref:g} USD')
+    stop = d.get('stop')
+    target = d.get('target_line') or d.get('target')
+    if isinstance(stop, (int, float)) and not isinstance(stop, bool) and isfinite(stop):
+        lines.append(f'参考止损：{stop:g} USD')
+    if isinstance(target, (int, float)) and not isinstance(target, bool) and isfinite(target):
+        lines.append(f'目标/激活线：{target:g} USD')
+    exit_line = d.get('exit_line')
+    if isinstance(exit_line, (int, float)) and not isinstance(exit_line, bool) and isfinite(exit_line):
+        lines.append(f'追踪离场线：{exit_line:g} USD')
+    pnl_pct = d.get('pnl_pct')
+    if isinstance(pnl_pct, (int, float)) and not isinstance(pnl_pct, bool) and isfinite(pnl_pct):
+        lines.append(f'参考波段收益：{pnl_pct:+.2f}%')
+    gates: list[str] = []
+    if d.get('daily_trend_checked') is True:
+        gates.append('日线知行多头 ✓')
+    if d.get('qqq_bull_checked') is True:
+        gates.append('QQQ > MA50 ✓')
+    if gates:
+        lines.append('门控校验：' + ' · '.join(gates))
+    lines.append('仅本地策略观察参考，不构成自动下单。')
+    return {
+        **route,
+        'requestId': request_id,
+        'title': f'[看盘规则] {hit.symbol} · {hit.title}',
+        'body': '\n'.join(lines),
+    }
 
 
 def format_defense_event(event: DefenseLineEvent, request_id: str, route: dict[str, Any]) -> dict[str, Any]:
@@ -495,6 +535,10 @@ class RelayPublisher:
             return json.loads(row['payload'])
         notif_settings = self.storage.notification_settings()
         followup = notif_settings.alert_followup
+        if row.get('kind') == 'watch_rule':
+            rule_event = WatchRuleEvent.model_validate_json(row['event'])
+            payload = format_watch_rule_event(rule_event, row['id'], json.loads(row['route']))
+            return json.loads(self.storage.freeze_relay_payload(row['id'], json.dumps(payload, ensure_ascii=False)))
         if row.get('kind') == 'sim_signal':
             sim_data = json.loads(row['event'])
             route = json.loads(row['route'])

@@ -1,7 +1,8 @@
 import { memo, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
-import { ColorType, CrosshairMode, LineStyle, createChart, type IChartApi, type IPriceLine, type LogicalRange, type MouseEventParams, type Time, type UTCTimestamp } from 'lightweight-charts'
-import { ChartCandlestick } from 'lucide-react'
+import { ColorType, CrosshairMode, LineStyle, createChart, type IChartApi, type IPriceLine, type LogicalRange, type MouseEventParams, type SeriesMarker, type Time, type UTCTimestamp } from 'lightweight-charts'
+import { ChartCandlestick, Settings2, X } from 'lucide-react'
 import { fmt, sourceNames, timeZones, type Candle, type CandleSeries, type DefenseLineEvaluation, type Interval, type Settings, type TimeZoneMode } from '../api'
+import type { ChartOverlay } from '../rules/overlay'
 import { calcBOLL, calcDefenseLines, calcMACD, calcRSI, calcSMA, classifyDefenseLabel } from '../utils/indicators'
 import { candleKey, incrementalStart } from '../utils/marketUpdates'
 
@@ -36,6 +37,8 @@ interface Props {
   theme?: 'dark' | 'light';
   costPrice?: number | null;
   defenseEval?: DefenseLineEvaluation | null;
+  overlay?: ChartOverlay | null;
+  onClearOverlay?: () => void;
   onIndicatorsChange?: (items: string[]) => void; error: string;
 }
 
@@ -252,6 +255,7 @@ interface Binding {
   tint?(colors: Colors): void
   setTrigger?(price?: number | null): void
   setCost?(price?: number | null): void
+  setOverlay?(overlay: ChartOverlay | null, candles: Candle[]): void
   coordinate?(price: number): number | null
   colored?: boolean
 }
@@ -284,6 +288,7 @@ function createBindings(chart: IChartApi, kind: PaneKind, shown: ReadonlySet<Tog
       const api = chart.addCandlestickSeries({ borderVisible: false })
       let triggerLine: IPriceLine | null = null
       let costLine: IPriceLine | null = null
+      let overlayLines: IPriceLine[] = []
       return {
         ...bind(api, bar => ({ time: stamp(bar.time), open: bar.open, high: bar.high, low: bar.low, close: bar.close }), () => chart.removeSeries(api)),
         tint: ({ up, down }) => api.applyOptions({ upColor: up, downColor: down, wickUpColor: up, wickDownColor: down }),
@@ -310,6 +315,38 @@ function createBindings(chart: IChartApi, kind: PaneKind, shown: ReadonlySet<Tog
               lineStyle: LineStyle.Dashed,
               axisLabelVisible: true,
             })
+          }
+        },
+        setOverlay: (overlay, bars) => {
+          for (const lineApi of overlayLines) api.removePriceLine(lineApi)
+          overlayLines = []
+          if (!overlay || !bars.length) {
+            api.setMarkers([])
+            return
+          }
+          const barTimes = new Set(bars.map(b => b.time))
+          const markers: SeriesMarker<Time>[] = overlay.markers
+            .filter(m => barTimes.has(m.time))
+            .sort((a, b) => a.time - b.time)
+            .map(m => ({
+              time: stamp(m.time),
+              position: m.position,
+              shape: m.shape,
+              color: m.color,
+              text: m.text,
+            }))
+          api.setMarkers(markers)
+          for (const pl of overlay.priceLines) {
+            if (!Number.isFinite(pl.price) || pl.price <= 0) continue
+            const lineStyle = pl.style === 'solid' ? LineStyle.Solid : pl.style === 'dotted' ? LineStyle.Dotted : LineStyle.Dashed
+            overlayLines.push(api.createPriceLine({
+              price: pl.price,
+              color: pl.color,
+              lineWidth: 1,
+              lineStyle,
+              axisLabelVisible: true,
+              title: pl.title,
+            }))
           }
         },
       }
@@ -424,8 +461,12 @@ function initialRange(length: number): LogicalRange {
   return { from: Math.max(0, length - 100), to: length + 2 } as LogicalRange
 }
 
-export default memo(function StockChart({ series, interval, setInterval, scheme, theme, timeZone = 'et', triggerPrice, costPrice, defenseEval, onIndicatorsChange, error }: Props) {
+export default memo(function StockChart({ series, interval, setInterval, scheme, theme, timeZone = 'et', triggerPrice, costPrice, defenseEval, overlay, onClearOverlay, onIndicatorsChange, error }: Props) {
   const [shown, setShown] = useState<ReadonlySet<Toggle>>(() => new Set(['MA5', 'MA20', '成交量', 'MACD']))
+  const [showReadout, setShowReadout] = useState<boolean>(() => {
+    try { return localStorage.getItem('screener_chart_readout') !== '0' } catch { return true }
+  })
+  const [showReadoutMenu, setShowReadoutMenu] = useState(false)
   const [hover] = useState(createHoverStore)
   const [levelPositions, setLevelPositions] = useState<{ cost: number | null; trigger: number | null }>({ cost: null, trigger: null })
   const [panes] = useState(() => new Map<PaneKind, Pane>())
@@ -515,10 +556,12 @@ export default memo(function StockChart({ series, interval, setInterval, scheme,
       }
       panes.forEach(pane => setRange(pane, target))
     }
+    const activeOverlay = overlay && series && overlay.symbol === series.symbol && overlay.interval === interval ? overlay : null
     panes.get('price')?.bindings.get('price')?.setTrigger?.(visibleTrigger)
     panes.get('price')?.bindings.get('price')?.setCost?.(visibleCost)
+    panes.get('price')?.bindings.get('price')?.setOverlay?.(activeOverlay, candles)
     previous.current = { key, candles, scheme }
-  }, [candles, costPrice, hover, interval, key, panes, scheme, showMACD, showRSI, shown, source, theme, timeZone, triggerPrice, values])
+  }, [candles, costPrice, hover, interval, key, overlay, panes, scheme, series, showMACD, showRSI, shown, source, theme, timeZone, triggerPrice, values])
 
   useLayoutEffect(() => {
     const node = main.current
@@ -558,7 +601,36 @@ export default memo(function StockChart({ series, interval, setInterval, scheme,
       <div className="chart-segments" role="group" aria-label="K 线周期">
         {intervals.map(value => <button key={value} aria-pressed={interval === value} onClick={() => setInterval(value)}>{value}</button>)}
       </div>
-      <span className="ml-auto text-xs font-normal text-slate-400">{source ? sourceNames[source] : '等待数据'} · {timeZones[timeZone].label}</span>
+      <span className="ml-auto flex items-center gap-2 text-xs font-normal text-slate-400">
+        <span>{source ? sourceNames[source] : '等待数据'} · {timeZones[timeZone].label}</span>
+        <span className="relative">
+          <button
+            type="button"
+            className="icon"
+            aria-label="信息条显示设置"
+            title="信息条显示设置"
+            onClick={() => setShowReadoutMenu(open => !open)}
+          >
+            <Settings2 size={14} />
+          </button>
+          {showReadoutMenu && (
+            <div className="absolute right-0 top-7 z-20 w-44 rounded-xl border border-white/15 bg-[#202023]/95 p-2.5 text-xs text-slate-200 shadow-xl backdrop-blur">
+              <label className="flex cursor-pointer items-center gap-2 py-1">
+                <input
+                  type="checkbox"
+                  checked={showReadout}
+                  onChange={e => {
+                    const next = e.target.checked
+                    setShowReadout(next)
+                    try { localStorage.setItem('screener_chart_readout', next ? '1' : '0') } catch { /* 忽略存储异常 */ }
+                  }}
+                />
+                <span>显示顶部 OHLCV 信息条</span>
+              </label>
+            </div>
+          )}
+        </span>
+      </span>
     </div>
     <div className="chart-toolbar">
       {groups.map(({ label, items }) => <div key={label} className="chart-tool-group" role="group" aria-label={label}>
@@ -584,7 +656,18 @@ export default memo(function StockChart({ series, interval, setInterval, scheme,
         })}
       </div>)}
     </div>
-    <ChartReadout lookup={lookup} prevLookup={prevLookup} latest={candles.at(-1)} shown={shown} values={values} hover={hover} theme={theme} defenseEval={defenseEval} interval={interval} timeZone={timeZone} source={source} />
+    {showReadout && <ChartReadout lookup={lookup} prevLookup={prevLookup} latest={candles.at(-1)} shown={shown} values={values} hover={hover} theme={theme} defenseEval={defenseEval} interval={interval} timeZone={timeZone} source={source} />}
+    {overlay && series && overlay.symbol === series.symbol && overlay.interval === interval && (
+      <div className="flex flex-wrap items-center gap-2 border-b border-white/[0.08] bg-[#594796]/15 px-3 py-1.5 text-xs text-slate-200">
+        <span className="rounded-full border border-[#beb3ff]/40 bg-[#beb3ff]/15 px-2 py-0.5 text-[11px] font-medium text-[#d8d0ff]">规则叠加</span>
+        <span className="min-w-0 flex-1 truncate">{overlay.label}（仅参考，非成交价）</span>
+        {onClearOverlay && (
+          <button type="button" className="inline-flex items-center gap-1 rounded-lg border border-white/15 px-2 py-0.5 text-[11px] hover:bg-white/10" onClick={onClearOverlay}>
+            <X size={12} /> 清除叠加
+          </button>
+        )}
+      </div>
+    )}
     {error && <div className="chart-error">K 线请求失败：{error}</div>}
     <div className="relative">
       <div ref={main} className={`chart-main chart-with-labels ${candles.length ? '' : 'invisible'}`} />

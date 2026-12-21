@@ -6,7 +6,7 @@ import { PriceFlip } from './PriceFlip'
 import { moveQuoteSpotlight } from './TerminalMotion'
 
 export function SourceBadge({ source, short = false }: { source?: Quote['source']; short?: boolean }) {
-  return <span className={`source ${source === 'mock' ? 'source-mock' : source ? 'source-live' : ''}`}>{source ? short ? { alpaca: 'ALPACA', yahoo: 'YAHOO', finnhub: 'FINN', mock: 'MOCK' }[source] : sourceNames[source] : '等待数据'}</span>
+  return <span className={`source ${source === 'mock' ? 'source-mock' : source ? 'source-live' : ''}`}>{source ? short ? { alpaca: 'ALPACA', yahoo: 'YAHOO', finnhub: 'FINN', mock: 'MOCK', local: 'LOCAL' }[source] : sourceNames[source] : '等待数据'}</span>
 }
 
 const WatchRow = memo(function WatchRow({ symbol, selected, quote, enterDelay, select, remove }: {
@@ -16,7 +16,7 @@ const WatchRow = memo(function WatchRow({ symbol, selected, quote, enterDelay, s
     <button className="watch-select" onClick={() => select(symbol)} aria-pressed={selected}>
       <span className="min-w-0">
         <b className="block truncate text-[15px] font-semibold tracking-tight text-white" title={symbol}>{symbol}</b>
-        <span className="mt-0.5 block text-[10px] font-medium tracking-wide text-zinc-400">{quote?.source ? { alpaca: 'Alpaca', yahoo: 'Yahoo', finnhub: 'Finnhub', mock: '模拟' }[quote.source] : '等待数据'}</span>
+        <span className="mt-0.5 block text-[10px] font-medium tracking-wide text-zinc-400">{quote?.source ? { alpaca: 'Alpaca', yahoo: 'Yahoo', finnhub: 'Finnhub', mock: '模拟', local: '本地' }[quote.source] : '等待数据'}</span>
       </span>
       <span className="text-right font-mono text-xs">
         <b className="mb-1 block text-[13px] font-semibold text-zinc-100"><PriceFlip key={symbol} value={quote?.price} /></b>

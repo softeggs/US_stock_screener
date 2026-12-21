@@ -319,17 +319,32 @@ class Storage:
             db.execute('INSERT INTO watch_rule_configs VALUES (?,?) ON CONFLICT(rule_id) DO UPDATE SET value_json=excluded.value_json',
                        (rule_id,config.model_dump_json()))
 
-    def record_watch_rule_event(self, event: WatchRuleEvent, *, cooldown_minutes: int) -> bool:
-        hit=event.hit
-        stamp=int(event.triggered_at.timestamp())
+    def record_watch_rule_event(
+        self,
+        event: WatchRuleEvent,
+        *,
+        cooldown_minutes: int,
+        relay_route: dict[str, Any] | None = None,
+    ) -> bool:
+        hit = event.hit
+        stamp = int(event.triggered_at.timestamp())
         with self.connect() as db:
             # 单条写语句同时检查冷却条件与主键，避免并发扫描重复记录。
-            cur=db.execute('''INSERT OR IGNORE INTO watch_rule_events
+            cur = db.execute('''INSERT OR IGNORE INTO watch_rule_events
                 SELECT ?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM watch_rule_events
                 WHERE rule_id=? AND symbol=? AND stage=? AND fired_at>?)''',
-                (event.event_key,hit.rule_id,hit.symbol,hit.stage,stamp,event.model_dump_json(),
-                 hit.rule_id,hit.symbol,hit.stage,stamp-cooldown_minutes*60))
-            return cur.rowcount==1
+                (event.event_key, hit.rule_id, hit.symbol, hit.stage, stamp, event.model_dump_json(),
+                 hit.rule_id, hit.symbol, hit.stage, stamp - cooldown_minutes * 60))
+            if cur.rowcount == 1 and relay_route is not None and hit.source != 'mock':
+                ref = hit.details.get('reference_price')
+                ref_part = f' · 参考价 {ref:g} USD' if isinstance(ref, (int, float)) and not isinstance(ref, bool) else ''
+                summary = f'{hit.symbol} ({hit.interval}) {hit.title}{ref_part}'
+                db.execute(
+                    'INSERT INTO relay_outbox(id,event,route,created,next_at,kind,symbol,summary) VALUES (?,?,?,?,?,?,?,?)',
+                    (f'rule-{uuid4()}', event.model_dump_json(), json.dumps(relay_route),
+                     stamp, stamp, 'watch_rule', hit.symbol, summary),
+                )
+            return cur.rowcount == 1
 
     def watch_rule_events(self, limit: int=50, rule_id: str|None=None) -> list[WatchRuleEvent]:
         with self.connect() as db:

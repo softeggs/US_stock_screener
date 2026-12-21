@@ -35,7 +35,7 @@ from .schemas import (
     QuoteData, QuoteUpdate, Symbol, TradePlanCreate, TradePlanItem, WatchlistItem, WatchRuleEvent,
 )
 from .storage import Storage
-from .watch_rules.base import WatchRuleConfig, WatchRuleItem, WatchRuleScan, WatchRuleScanResult
+from .watch_rules.base import WatchRuleBatchScan, WatchRuleBatchScanResult, WatchRuleConfig, WatchRuleItem, WatchRuleScan, WatchRuleScanResult
 
 try:
     from .quant_service import QuantService
@@ -138,15 +138,16 @@ def create_app(
             queue.put_nowait(payload)
 
     async def publish_rules() -> None:
-        # 独立任务，避免小时线慢请求阻塞看盘报价广播。
+        # 独立任务，避免小时线慢请求阻塞看盘报价广播；配置 Ras 通道后无浏览器连接也持续扫描。
         nonlocal last_rule_scan
         while True:
-            await active.wait()
+            if relay is None:
+                await active.wait()
             now=monotonic()
-            if subscribers and now-last_rule_scan>=60.:
+            if (subscribers or relay is not None) and now-last_rule_scan>=60.:
                 last_rule_scan=now
                 try:
-                    events=await screener_service.watch_rules.live_events()
+                    events=await screener_service.watch_rules.live_events(relay_route=relay.route if relay else None)
                     if events and subscribers:
                         push(QuoteUpdate(quotes=[],alerts=[],rule_events=events))
                 except Exception:
@@ -290,12 +291,27 @@ def create_app(
         except ValueError as exc:
             raise HTTPException(422,str(exc)) from exc
 
+    @app.post('/api/watch-rules/scan-batch', response_model=WatchRuleBatchScanResult)
+    async def scan_watch_rules_batch(payload: WatchRuleBatchScan) -> WatchRuleBatchScanResult:
+        return await screener_service.watch_rules.scan_batch(
+            rule_ids=payload.rule_ids,
+            symbols=payload.symbols,
+            mode=payload.mode,
+            min_hits=payload.min_hits,
+        )
+
     @app.post('/api/watch-rules/{rule_id}/scan', response_model=WatchRuleScanResult)
     async def scan_watch_rule(rule_id: str,payload: WatchRuleScan) -> WatchRuleScanResult:
         try:
-            return await screener_service.watch_rules.scan(rule_id,payload.symbols)
+            return await screener_service.watch_rules.scan(
+                rule_id,
+                payload.symbols,
+                draft_config=payload.draft_config,
+            )
         except KeyError as exc:
             raise HTTPException(404,'未知看盘规则') from exc
+        except ValueError as exc:
+            raise HTTPException(422,str(exc)) from exc
 
     @app.get('/api/defense-lines/scan', response_model=list[DefenseLineEvaluation])
     async def scan_defense_lines_api(interval: DefenseInterval | None = Query(default=None)) -> list[DefenseLineEvaluation]:
@@ -790,6 +806,12 @@ def create_app(
             return (await quant.configure_live_session(cfg, reset=reset)).model_dump(mode='json')
         except (ValueError, ValidationError) as exc:
             raise HTTPException(422, str(exc)) from exc
+
+    @app.post('/api/quant/live/session/confirm-snapshot')
+    async def confirm_live_snapshot(session_id: str = Query(default='default-live')) -> dict[str, Any]:
+        quant = _require_quant()
+        snap = await quant.confirm_live_snapshot(session_id)
+        return snap.model_dump(mode='json')
 
     @app.post('/api/quant/live/session/{action}')
     async def quant_control_live(action: str, session_id: str = 'default-live') -> dict[str, Any]:

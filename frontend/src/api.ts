@@ -14,7 +14,7 @@ export interface TradeSubmission {
   receipt_delayed: boolean
   draft: { symbol: string; side: 'BUY' | 'SELL'; quantity: number; price: string }
 }
-export type Source = 'alpaca' | 'yahoo' | 'finnhub' | 'mock'
+export type Source = 'alpaca' | 'yahoo' | 'finnhub' | 'mock' | 'local'
 export type Interval = '1m' | '5m' | '15m' | '1h' | '1d'
 export type TimeZoneMode = 'et' | 'cn'
 export interface Settings {
@@ -216,7 +216,14 @@ export interface BacktestRunResult {
   run_id: string; model_version: string; model_name: string; symbols: string[]
   initial_capital: number; start_date: string; end_date: string; execution_interval: '5m' | '15m'
   pure_zero_fee: boolean; metrics: BacktestMetrics; equity_curve: EquityPoint[]
-  benchmarks: BenchmarkCurve[]; orders: BacktestOrderRecord[]; created_at: string
+  benchmarks: BenchmarkCurve[]; orders: BacktestOrderRecord[]
+  evidence?: {
+    schema_version?: number; run_id?: string; model_version?: string
+    weights_sha256?: string | null; params_sha256?: string; window_note?: string | null
+    data_digest?: { sha256?: string; symbols?: number; rows?: number }
+    causality_audit?: { status?: string; checked_points?: number; message?: string }
+  } | null
+  created_at: string
 }
 export interface BacktestRunSummary {
   run_id: string; model_version: string; model_name: string; symbols: string[]
@@ -248,6 +255,7 @@ export interface LivePortfolioSnapshot {
   total_pnl: number; total_pnl_pct: number; realized_pnl: number; unrealized_pnl: number
   last_scan_at: string | null; symbols: string[]; positions: LivePositionRecord[]
   recent_orders: LiveOrderRecord[]; recent_signals: LiveSignalRecord[]
+  weights_sha256?: string | null; halt_reason?: string | null; snapshot_frozen_at?: string | null
 }
 export interface WarehouseCoverageItem {
   symbol: string; interval: Interval; source: string; bar_count: number
@@ -265,7 +273,7 @@ export async function api<T>(path: string, method = 'GET', body?: object, signal
   }
   return response.status === 204 ? undefined as T : response.json()
 }
-export const sourceNames: Record<Source, string> = { alpaca: 'Alpaca 实时', yahoo: 'Yahoo 实时', finnhub: 'Finnhub 实时', mock: 'Mock 模拟' }
+export const sourceNames: Record<Source, string> = { alpaca: 'Alpaca 实时', yahoo: 'Yahoo 实时', finnhub: 'Finnhub 实时', mock: 'Mock 模拟', local: '本地规则' }
 export const timeZones: Record<TimeZoneMode, { zone: string; label: string; short: string }> = {
   et: { zone: 'America/New_York', label: '北美时间', short: 'ET' },
   cn: { zone: 'Asia/Shanghai', label: '北京时间', short: 'BJT' },

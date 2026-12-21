@@ -1,7 +1,7 @@
 import { memo } from 'react'
-import { Activity, BellRing, Compass, Home, Plus, SlidersHorizontal, type LucideIcon } from 'lucide-react'
+import { Activity, BellRing, Compass, Home, Plus, ScanSearch, SlidersHorizontal, type LucideIcon } from 'lucide-react'
 
-export type AppPage = 'terminal' | 'notifications' | 'strategy' | 'review' | 'rules'
+export type AppPage = 'terminal' | 'notifications' | 'scanner' | 'strategy' | 'review' | 'rules'
 
 interface NavItem {
   id: AppPage | `slot-${number}`
@@ -15,6 +15,7 @@ interface NavItem {
 const NAV_ITEMS: readonly NavItem[] = [
   { id: 'terminal', label: '看盘', icon: Home, implemented: true },
   { id: 'notifications', label: '通知', icon: BellRing, implemented: true },
+  { id: 'scanner', label: '扫描', icon: ScanSearch, implemented: true, hint: '多规则批量扫描与共振排序' },
   { id: 'strategy', label: '策略', icon: Activity, implemented: true, hint: '实时开盘模拟测试与宏观温度' },
   { id: 'review', label: '复盘', icon: Compass, implemented: true, hint: '模型历史验证、多版本对比与白盒归因' },
   { id: 'rules', label: '规则', icon: SlidersHorizontal, implemented: true, hint: '看盘提示规则' },
@@ -24,11 +25,13 @@ export default memo(function GlassNavPill({
   active,
   onChange,
   badgeCount = 0,
+  ruleBadgeCount = 0,
   onReservedClick,
 }: {
   active: AppPage
   onChange: (page: AppPage) => void
   badgeCount?: number
+  ruleBadgeCount?: number
   onReservedClick?: (label: string) => void
 }) {
   return (
@@ -58,6 +61,11 @@ export default memo(function GlassNavPill({
                 {item.id === 'notifications' && badgeCount > 0 && !isActive && (
                   <span className="glass-nav-badge" aria-label={`${badgeCount} 条待关注通知`}>
                     {badgeCount > 9 ? '9+' : badgeCount}
+                  </span>
+                )}
+                {item.id === 'rules' && ruleBadgeCount > 0 && !isActive && (
+                  <span className="glass-nav-badge" aria-label={`${ruleBadgeCount} 条待查看规则报警`}>
+                    {ruleBadgeCount > 9 ? '9+' : ruleBadgeCount}
                   </span>
                 )}
               </span>

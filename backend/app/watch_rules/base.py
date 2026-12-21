@@ -1,4 +1,5 @@
 """规则契约和已闭合行情口径；与通知及下单逻辑无关。"""
+import hashlib
 from datetime import UTC, date, datetime, time
 from typing import Literal, Protocol
 from zoneinfo import ZoneInfo
@@ -31,12 +32,14 @@ class WatchRuleDefinition(BaseModel):
     description: str
     badge: str = '内置核心'
     default_enabled: bool = False
+    default_notify_ras: bool = False
     fields: list[WatchRuleFieldSpec] = Field(default_factory=list)
 
 
 class WatchRuleConfig(BaseModel):
     model_config = ConfigDict(extra='forbid', allow_inf_nan=False)
     enabled: bool = False
+    notify_ras: bool = False
     scope: Scope = 'watchlist'
     custom_symbols: list[Symbol] = Field(default_factory=list,max_length=50)
     cooldown_minutes: int = Field(default=60,ge=1,le=1440)
@@ -50,11 +53,40 @@ class WatchRuleItem(BaseModel):
 
 class WatchRuleScan(BaseModel):
     symbols: list[Symbol] | None = Field(default=None,max_length=50)
+    draft_config: WatchRuleConfig | None = None
+
+
+class WatchRuleBatchScan(BaseModel):
+    rule_ids: list[str] | None = Field(default=None, max_length=20)
+    symbols: list[Symbol] | None = Field(default=None, max_length=50)
+    mode: Literal['or', 'and'] = 'or'
+    min_hits: int = Field(default=1, ge=1, le=20)
 
 
 class WatchRuleScanResult(BaseModel):
     hits: list[WatchRuleHit]
     errors: dict[str,str] = Field(default_factory=dict)
+
+
+class WatchRuleBatchRow(BaseModel):
+    symbol: Symbol
+    hit_count: int
+    rule_ids: list[str]
+    hits: list[WatchRuleHit]
+
+
+class WatchRuleBatchScanResult(BaseModel):
+    rows: list[WatchRuleBatchRow]
+    total_hits: int
+    scanned_rules: list[str]
+    scanned_symbols: list[str]
+    errors: dict[str, str] = Field(default_factory=dict)
+
+
+def config_digest(config: WatchRuleConfig) -> str:
+    """规范化规则配置的稳定指纹，用于异步扫描返回前检测并发改动。"""
+    raw = config.model_dump_json(exclude_none=False)
+    return hashlib.sha256(raw.encode('utf-8')).hexdigest()[:16]
 
 
 class WatchRuleHandler(Protocol):

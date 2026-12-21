@@ -37,9 +37,11 @@ from trading_model_lab.config import (  # noqa: E402
     MACRO_REGIME_SYMBOLS,
     SECTOR_LABELS_CN,
     SECTOR_UNIVERSE,
+    get_weights_dir,
     symbol_to_sector,
 )
 from trading_model_lab.data_providers import is_us_regular_hours  # noqa: E402
+from trading_model_lab.evidence import file_sha256  # noqa: E402
 from trading_model_lab.features import extract_features, window_return_pct  # noqa: E402
 from trading_model_lab.indicators import calc_yellow_line  # noqa: E402
 from trading_model_lab.ledger import SimulationLedger  # noqa: E402
@@ -222,10 +224,46 @@ class QuantService:
         assert snap is not None
         return snap
 
+    def _model_fingerprint(self, model_version: str) -> str:
+        manifest = self.registry.get_manifest(model_version)
+        if manifest and manifest.weight_filename:
+            digest = file_sha256(get_weights_dir() / model_version / manifest.weight_filename)
+            if digest:
+                return digest
+        return f'rule:{model_version}'
+
+    def _freeze_session(self, cfg: LiveSessionConfig) -> None:
+        fp = self._model_fingerprint(cfg.model_version)
+        snapshot = {
+            'frozen_at': datetime.now(UTC).isoformat(),
+            'model_version': cfg.model_version,
+            'execution_interval': cfg.execution_interval,
+            'symbols': cfg.symbols,
+            'weights_sha256': fp,
+        }
+        self.ledger.freeze_live_snapshot(cfg.session_id, fp, snapshot)
+
+    async def confirm_live_snapshot(self, session_id: str = 'default-live') -> LivePortfolioSnapshot:
+        """人工确认当前权重/配置指纹并解除熔断状态。"""
+        snap = await self.ensure_live_session(session_id)
+        cfg = LiveSessionConfig(
+            session_id=session_id,
+            model_version=snap.model_version,
+            initial_capital=snap.initial_capital,
+            symbols=snap.symbols,
+            execution_interval=snap.execution_interval,
+            notify_ras=snap.notify_ras,
+        )
+        await asyncio.to_thread(self._freeze_session, cfg)
+        updated = await asyncio.to_thread(self.ledger.get_live_snapshot, session_id)
+        assert updated is not None
+        return updated
+
     async def configure_live_session(self, cfg: LiveSessionConfig, *, reset: bool = False) -> LivePortfolioSnapshot:
         clean_syms = list(dict.fromkeys(s.strip().upper() for s in (cfg.symbols or ['SNDK', 'MU', 'NVDA', 'AMD']) if s.strip()))
         clean_cfg = cfg.model_copy(update={'symbols': clean_syms})
         await asyncio.to_thread(self.ledger.upsert_live_session, clean_cfg, reset=reset)
+        await asyncio.to_thread(self._freeze_session, clean_cfg)
         snap = await asyncio.to_thread(self.ledger.get_live_snapshot, clean_cfg.session_id)
         assert snap is not None
         return snap
@@ -233,6 +271,9 @@ class QuantService:
     async def control_live_session(self, session_id: str, action: str) -> LivePortfolioSnapshot:
         await self.ensure_live_session(session_id)
         if action == 'start':
+            snap_cur = await asyncio.to_thread(self.ledger.get_live_snapshot, session_id)
+            if snap_cur and not snap_cur.weights_sha256:
+                await self.confirm_live_snapshot(session_id)
             await asyncio.to_thread(self.ledger.set_live_status, session_id, 'running')
             return await self.step_live_session(session_id)
         if action == 'pause':
@@ -250,6 +291,7 @@ class QuantService:
                 notify_ras=bool(raw['notify_ras']),
             )
             await asyncio.to_thread(self.ledger.upsert_live_session, cfg, reset=True)
+            await asyncio.to_thread(self._freeze_session, cfg)
         else:
             raise ValueError(f'不支持的控制指令: {action}')
         snap = await asyncio.to_thread(self.ledger.get_live_snapshot, session_id)
@@ -266,6 +308,14 @@ class QuantService:
     async def step_live_session(self, session_id: str = 'default-live') -> LivePortfolioSnapshot:
         """基于当前实时行情与多周期 K 线执行一次实时开盘模拟扫描与虚拟撮合。"""
         snap = await self.ensure_live_session(session_id)
+        # 指纹变更熔断：模型权重文件被改动时自动暂停模拟盘，防止中途“偷换脑子”。
+        current_fp = await asyncio.to_thread(self._model_fingerprint, snap.model_version)
+        if snap.weights_sha256 and snap.weights_sha256 != current_fp:
+            reason = f'检测到模型权重指纹变化（冻结 {snap.weights_sha256[:12]} ≠ 当前 {current_fp[:12]}），已自动熔断暂停，请人工确认后恢复。'
+            await asyncio.to_thread(self.ledger.halt_live_session, session_id, reason)
+            halted = await asyncio.to_thread(self.ledger.get_live_snapshot, session_id)
+            assert halted is not None
+            return halted
         raw = await asyncio.to_thread(self.ledger.get_live_session_raw, session_id)
         assert raw is not None
 

@@ -11,7 +11,7 @@ def normalize_symbol(value: object) -> object:
 
 Symbol = Annotated[str, StringConstraints(pattern=r"^[A-Z0-9^][A-Z0-9.^=\-]{0,14}$"), BeforeValidator(normalize_symbol)]
 Interval = Literal['1m', '5m', '15m', '1h', '1d']
-Source = Literal['alpaca', 'yahoo', 'finnhub', 'mock']
+Source = Literal['alpaca', 'yahoo', 'finnhub', 'mock', 'local']
 PositivePrice = Annotated[float, Field(gt=0, allow_inf_nan=False)]
 
 

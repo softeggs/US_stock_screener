@@ -7,11 +7,11 @@ export interface WatchRuleFieldSpec {
   options: RuleValue[]; minimum: number | null; maximum: number | null; step: number | null
 }
 export interface WatchRuleConfig {
-  enabled: boolean; scope: 'watchlist' | 'positions' | 'all' | 'custom'
+  enabled: boolean; notify_ras?: boolean; scope: 'watchlist' | 'positions' | 'all' | 'custom'
   custom_symbols: string[]; cooldown_minutes: number; params: Record<string, RuleValue>
 }
 export interface WatchRuleItem {
-  definition: { id: string; version: string; name: string; description: string; badge: string; fields: WatchRuleFieldSpec[] }
+  definition: { id: string; version: string; name: string; description: string; badge: string; default_notify_ras?: boolean; fields: WatchRuleFieldSpec[] }
   config: WatchRuleConfig
 }
 export interface WatchRuleHit {
@@ -20,6 +20,10 @@ export interface WatchRuleHit {
 }
 export interface WatchRuleEvent { hit: WatchRuleHit; triggered_at: string }
 export interface WatchRuleScanResult { hits: WatchRuleHit[]; errors: Record<string, string> }
+export interface WatchRuleBatchRow { symbol: string; hit_count: number; rule_ids: string[]; hits: WatchRuleHit[] }
+export interface WatchRuleBatchScanResult {
+  rows: WatchRuleBatchRow[]; total_hits: number; scanned_rules: string[]; scanned_symbols: string[]; errors: Record<string, string>
+}
 export interface RuleConfigProps { item: WatchRuleItem; draft: WatchRuleConfig; change: (next: WatchRuleConfig) => void }
-export interface RuleHitProps { hit: WatchRuleHit; onSelect: (symbol: string) => void }
+export interface RuleHitProps { hit: WatchRuleHit; onSelect: (symbol: string) => void; onInspect?: (hit: WatchRuleHit) => void }
 export interface WatchRuleModule { ConfigPanel: ComponentType<RuleConfigProps>; HitCard: ComponentType<RuleHitProps> }

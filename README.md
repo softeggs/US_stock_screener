@@ -169,6 +169,16 @@ HTTP 与 Stdio 提供同一组 20 个只读工具：
 | `three_elements` 入场三要素 | 默认关闭。用上一交易日及更早的已完成日线判断上涨趋势，在已完成的 1 小时线上找支撑和一次收盘确认。默认 A2（至少两个已确认的支撑结构点，**不是**二次确认）、3R 参考、预提醒关闭。 | [three_elements/](backend/app/watch_rules/three_elements/) | [three_elements/](frontend/src/rules/three_elements/) |
 | `defense_lines` 知行双线 | 沿用通知页既有配置，修改启停会影响原有监控。旧 Ras 自动告警独立运行，不由扩展扫描循环重复发送。 | [defense_lines/](backend/app/watch_rules/defense_lines/) | [defense_lines/](frontend/src/rules/defense_lines/) |
 | `ma_cross` 均线交叉预判 | 默认关闭。用已收盘 K 线生成可选交叉提示，不改变看盘指标卡。 | [ma_cross/](backend/app/watch_rules/ma_cross/) | [ma_cross/](frontend/src/rules/ma_cross/) |
+| `custom_condition` 自定义条件组合 | 默认关闭。白名单字段 + 固定运算符（AND/OR，1～6 条），零 `eval`。 | [custom_condition/](backend/app/watch_rules/custom_condition/) | [custom_condition/](frontend/src/rules/custom_condition/) |
+| `volume_surge` 放量异动观察 | 默认关闭。检测已闭合柱成交量较前 N 根均量放大并支持涨跌方向过滤。 | [volume_surge/](backend/app/watch_rules/volume_surge/) | [volume_surge/](frontend/src/rules/volume_surge/) |
+| `event_calendar` 关键日历提醒 | 默认关闭。内置财报 / FOMC / CPI / 除息 / 自定义标签，离线可用。 | [event_calendar/](backend/app/watch_rules/event_calendar/) | [event_calendar/](frontend/src/rules/event_calendar/) |
+| `platform_breakout` 平台整理突破 | 默认关闭（实验观察）。日线窄幅横盘箱体放量突破上沿。 | [platform_breakout/](backend/app/watch_rules/platform_breakout/) | [platform_breakout/](frontend/src/rules/platform_breakout/) |
+| `ma_squeeze_breakout` 均线粘合突破 | 默认关闭（实验观察）。MA5/10/20 连续粘合收敛后放量阳线突破。 | [ma_squeeze_breakout/](backend/app/watch_rules/ma_squeeze_breakout/) | [ma_squeeze_breakout/](frontend/src/rules/ma_squeeze_breakout/) |
+| `rsi_midline_pullback` RSI 中轴回踩 | 默认关闭（实验观察）。MA60 上方强趋势中 RSI 回落至中轴企稳。 | [rsi_midline_pullback/](backend/app/watch_rules/rsi_midline_pullback/) | [rsi_midline_pullback/](frontend/src/rules/rsi_midline_pullback/) |
+| `low_vol_leader` 低波动趋势龙头 | 默认关闭（实验观察）。正动量 + 低年化波动 + 站上 MA20。 | [low_vol_leader/](backend/app/watch_rules/low_vol_leader/) | [low_vol_leader/](frontend/src/rules/low_vol_leader/) |
+| `boll_rsi_resonance` 布林+RSI震荡共振 | 默认关闭（实验观察，默认方案 B v1.1.0，默认勾选 Ras 推送但需启用规则后才发送）。前一日日线知行多头 + 大盘 `QQQ>MA50` 双门控，在 `1h` BOLL 下轨与 RSI(14) 上穿 40 共振抄底，配三参数 `3%/6%/70%` 追踪出场；GUI 内置一键预设切换双向/日线逃顶及三种出场模式。 | [boll_rsi_resonance/](backend/app/watch_rules/boll_rsi_resonance/) | [boll_rsi_resonance/](frontend/src/rules/boll_rsi_resonance/) |
+
+除 `规则` 页外，顶栏新增 `扫描` 副页（[ScannerPage.tsx](frontend/src/components/ScannerPage.tsx)）支持多规则批量试扫与共振排序，支持一键跳回看盘页在 K 线图叠加支撑带、突破位与参考止损/目标线（仅参考，非成交价）。实时规则命中支持 **全局报警横幅（含一键「图上查看」叠加）、提示音、导航栏「规则」未读角标**，并支持逐规则勾选 **同步推送 Ras 手机通知**（仅在启用规则、使用真实行情且已配置 Ras 通道时发送；试扫与模拟行情绝不推送）。按下 `⌘K` / `Ctrl+K` 可唤出全局快捷指令面板。
 
 入场三要素是本地**实验观察**提示。确认收盘价、止损和目标仅作读图参考，不代表实际成交或预期收益。新扩展不接入 Ras、不下单，也不改变既有模型。
 

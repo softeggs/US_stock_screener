@@ -1,16 +1,15 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { AudioLines, BellRing, ExternalLink, Moon, Settings2, Sun, WandSparkles, X } from 'lucide-react'
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { AudioLines, BellRing, Command, ExternalLink, Moon, Settings2, Sun, WandSparkles, X } from 'lucide-react'
 import { api, errorText, fmt, sourceNames, type AlertDraft, type AlertEvent, type AlertItem, type CandleSeries, type CrossPrediction, type DefenseLineEvaluation, type DefenseLineEvent, type Interval, type Plan, type Position, type Quote, type QuoteUpdate, type Settings, type WatchlistItem, type HsbcStatus } from './api'
 import { AlertsPanel, Snapshot, SourceBadge, Watchlist } from './components/MarketPanels'
 import SettingsModal from './components/SettingsModal'
 import ConfirmationDialog from './components/ConfirmationDialog'
+import CommandPalette from './components/CommandPalette'
 import GlassNavPill, { type AppPage } from './components/GlassNavPill'
-import NotificationsPage from './components/NotificationsPage'
-import ReviewPage from './components/ReviewPage'
-import RulesPage from './components/RulesPage'
-import type { WatchRuleEvent } from './rules/types'
+import type { WatchRuleEvent, WatchRuleHit } from './rules/types'
+import { hitToOverlay, type ChartOverlay } from './rules/overlay'
+import { readSlowCache, writeSlowCache } from './utils/slowCache'
 import StockChart from './components/StockChart'
-import StrategyPage from './components/StrategyPage'
 import TradingWorkspace, { openHsbc } from './components/TradingWorkspace'
 import HsbcConnectionStatus from './components/HsbcConnectionStatus'
 import OrdersPanel from './components/OrdersPanel'
@@ -19,6 +18,18 @@ import { chime, enableAudio } from './utils/audio'
 import { candleKey, mergeCandles, mergeQuotes } from './utils/marketUpdates'
 import './terminal-motion.css'
 
+const NotificationsPage = lazy(() => import('./components/NotificationsPage'))
+const RulesPage = lazy(() => import('./components/RulesPage'))
+const ScannerPage = lazy(() => import('./components/ScannerPage'))
+const StrategyPage = lazy(() => import('./components/StrategyPage'))
+const ReviewPage = lazy(() => import('./components/ReviewPage'))
+
+const PageFallback = () => (
+  <div className="mx-auto max-w-[1600px] p-6">
+    <div className="panel p-6 text-sm text-slate-400">正在加载页面…</div>
+  </div>
+)
+
 const initialSettings: Settings = { proxy_url: 'http://127.0.0.1:7890', finnhub_api_key: '', alpaca_api_key: '', alpaca_api_secret: '', data_source: 'auto', refresh_interval_sec: 3, color_scheme: 'us', time_zone: 'et', hsbc_commission_min: 18, hsbc_trade25_enabled: false, hsbc_trade25_remaining_usd: 32000 }
 const encoded = encodeURIComponent
 
@@ -26,7 +37,9 @@ export default function App() {
   const desktop = Boolean(window.screenerDesktop)
   const [activePage, setActivePage] = useState<AppPage>('terminal')
   const [ruleEvents, setRuleEvents] = useState<WatchRuleEvent[]>([])
-  const [dismissedRule, setDismissedRule] = useState('')
+  const [ruleAlertHits, setRuleAlertHits] = useState<WatchRuleEvent[]>([])
+  const [activeOverlay, setActiveOverlay] = useState<ChartOverlay | null>(null)
+  const [showPalette, setShowPalette] = useState(false)
   const [showConfirmation, setShowConfirmation] = useState(false)
   const [desktopTheme, setDesktopTheme] = useState<'dark' | 'light'>(() => {
     try { return localStorage.getItem('screener_desktop_theme') === 'light' ? 'light' : 'dark' } catch { return 'dark' }
@@ -57,6 +70,28 @@ export default function App() {
   useEffect(() => () => clearTimeout(toastTimer.current), [])
 
   useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault()
+        setShowPalette(open => !open)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
+
+  useEffect(() => {
+    // 仅从白名单慢变缓存预热配置与自选列表，严禁缓存实时报价与持仓。
+    const cachedSettings = readSlowCache<Settings>('settings')
+    const cachedWatch = readSlowCache<WatchlistItem[]>('watchlist')
+    if (cachedSettings) {
+      sourceMode.current = cachedSettings.data_source
+      setSettings(cachedSettings)
+    }
+    if (cachedWatch?.length) {
+      setItems(cachedWatch)
+      setSelected(cachedWatch[0].symbol)
+    }
     const controller = new AbortController(), signal = controller.signal
     setBootError('')
     Promise.all([
@@ -66,6 +101,8 @@ export default function App() {
     ]).then(([config, watch, alertList, planList, positionList]) => {
       if (signal.aborted) return
       sourceMode.current = config.data_source
+      writeSlowCache('settings', config)
+      writeSlowCache('watchlist', watch)
       setSettings(config); setItems(watch); setSelected(watch[0]?.symbol ?? 'AAPL'); setAlerts(alertList); setPlans(planList); setPositions(positionList); setLoaded(true)
     }).catch(error => { if (!signal.aborted) setBootError(errorText(error)) })
     return () => controller.abort()
@@ -143,6 +180,8 @@ export default function App() {
         }
         if (update.rule_events?.length) {
           setRuleEvents(current => [...(update.rule_events ?? []), ...current].slice(0, 50))
+          setRuleAlertHits(current => [...(update.rule_events ?? []), ...current].slice(0, 20))
+          chime('alert')
         }
         if (update.defense_events?.length) {
           setDefenseHits(current => [...(update.defense_events ?? []), ...current].slice(0, 20)); chime('alert')
@@ -268,7 +307,7 @@ export default function App() {
     if ((oldMode === 'mock') !== (saved.data_source === 'mock')) {
       setQuotes({}); setCandleCache({})
     }
-    setSettings(saved); notify('设置已保存')
+    setSettings(saved); writeSlowCache('settings', saved); notify('设置已保存')
   }, [proxy_url, finnhub_api_key, alpaca_api_key, alpaca_api_secret, notify])
   async function toggleColors() {
     setSwitching(true)
@@ -279,12 +318,24 @@ export default function App() {
   const addSymbol = useCallback(async (symbol: string) => {
     try {
       const item = await api<WatchlistItem>('/watchlist', 'POST', { symbol })
-      setItems(current => current.some(row => row.symbol === item.symbol) ? current : [...current, item]); setSelected(item.symbol)
+      setItems(current => {
+        const next = current.some(row => row.symbol === item.symbol) ? current : [...current, item]
+        writeSlowCache('watchlist', next)
+        return next
+      })
+      setSelected(item.symbol)
       return true
     } catch (error) { notify(errorText(error)); return false }
   }, [notify])
   const removeSymbol = useCallback(async (symbol: string) => {
-    try { await api(`/watchlist/${encoded(symbol)}`, 'DELETE'); setItems(current => current.filter(item => item.symbol !== symbol)) }
+    try {
+      await api(`/watchlist/${encoded(symbol)}`, 'DELETE')
+      setItems(current => {
+        const next = current.filter(item => item.symbol !== symbol)
+        writeSlowCache('watchlist', next)
+        return next
+      })
+    }
     catch (error) { notify(errorText(error)) }
   }, [notify])
   const addAlert = useCallback(async (draft: AlertDraft) => {
@@ -316,11 +367,20 @@ export default function App() {
   const { source } = quote ?? {}
   const latest = hits[0]
   const latestDefense = defenseHits[0]
-  const latestRule = ruleEvents[0]
-  const ruleBannerKey = latestRule ? `${latestRule.hit.rule_id}:${latestRule.hit.symbol}:${latestRule.hit.closed_ts}:${latestRule.hit.stage}` : ''
+  const latestRuleAlert = ruleAlertHits[0]
   const unreadNotifCount = hits.length + defenseHits.length
+  useEffect(() => {
+    if (activePage === 'rules' && ruleAlertHits.length > 0) setRuleAlertHits([])
+  }, [activePage, ruleAlertHits.length])
   const jumpToSymbol = useCallback((sym: string) => {
     setSelected(sym)
+    setActiveOverlay(current => current && current.symbol !== sym ? null : current)
+    setActivePage('terminal')
+  }, [])
+  const inspectRuleHit = useCallback((hit: WatchRuleHit) => {
+    setSelected(hit.symbol)
+    setInterval(hit.interval)
+    setActiveOverlay(hitToOverlay(hit))
     setActivePage('terminal')
   }, [])
   return <div className="min-h-screen" data-scheme={settings.color_scheme} data-desktop-theme={desktop ? desktopTheme : undefined}>
@@ -330,6 +390,7 @@ export default function App() {
           active={activePage}
           onChange={setActivePage}
           badgeCount={unreadNotifCount}
+          ruleBadgeCount={ruleAlertHits.length}
           onReservedClick={notify}
         />
         <div className="flex items-center gap-2">
@@ -339,6 +400,7 @@ export default function App() {
       </div>
       <div className="terminal-status"><SourceBadge source={source} /><span className="connection-status" title="WebSocket 连接状态"><i className={`h-1.5 w-1.5 rounded-full ${connected ? 'bg-[#30d158] shadow-[0_0_8px_rgba(48,209,88,0.7)]' : 'bg-slate-500'}`} />{connected ? '推送已连接' : '推送未连接'}</span><HsbcConnectionStatus status={hsbcStatus} unavailable={hsbcStatusUnavailable} /></div>
       <div className="terminal-actions">
+        <button className="button" type="button" onClick={() => setShowPalette(true)} title="打开快捷指令面板 (⌘K / Ctrl+K)" aria-label="打开快捷指令面板"><Command size={14} /> ⌘K</button>
         {desktop && <button className="button desktop-theme-toggle" onClick={toggleTheme} aria-label={desktopTheme === 'dark' ? '切换浅色主题' : '切换深色主题'}>{desktopTheme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}{desktopTheme === 'dark' ? '浅色' : '深色'}</button>}
         <button className="button" aria-pressed={sound} onClick={async () => {
           try { await enableAudio(); setSound(true); chime('timer'); notify('提示音已启用') }
@@ -364,29 +426,65 @@ export default function App() {
       </span>
       <button className="icon" onClick={() => setDefenseHits(current => current.slice(1))} aria-label="关闭当前防线提醒横幅"><X size={17} /></button>
     </div>}
-    {activePage === 'terminal' && latestRule && dismissedRule !== ruleBannerKey && <div role="status" className="apple-alert-banner">
-      <button type="button" className="button" onClick={() => jumpToSymbol(latestRule.hit.symbol)}>{latestRule.hit.symbol}</button>
-      <span className="min-w-0 flex-1 break-words">{latestRule.hit.title} · 仅观察{latestRule.hit.risk_valid === false ? ' · 参考风险超界' : ''}</span>
-      <button type="button" className="button" onClick={() => setActivePage('rules')}>规则详情</button>
-      <button type="button" className="icon" aria-label="关闭当前规则提示" onClick={() => setDismissedRule(ruleBannerKey)}><X size={17} /></button>
+    {latestRuleAlert && <div role="alert" className="apple-alert-banner">
+      <BellRing size={17} className="shrink-0 text-[#beb3ff]" />
+      <button type="button" className="button" onClick={() => jumpToSymbol(latestRuleAlert.hit.symbol)}>{latestRuleAlert.hit.symbol}</button>
+      <span className="min-w-0 flex-1 break-words">
+        {latestRuleAlert.hit.title} · {latestRuleAlert.hit.interval} · 仅观察
+        {latestRuleAlert.hit.risk_valid === false ? ' · 参考风险超界' : ''}
+        {ruleAlertHits.length > 1 ? `（另有 ${ruleAlertHits.length - 1} 条）` : ''}
+      </span>
+      {latestRuleAlert.hit.source !== 'local' && (
+        <button
+          type="button"
+          className="button"
+          onClick={() => {
+            inspectRuleHit(latestRuleAlert.hit)
+            setRuleAlertHits(current => current.slice(1))
+          }}
+        >
+          图上查看
+        </button>
+      )}
+      <button type="button" className="button" onClick={() => { setActivePage('rules'); setRuleAlertHits([]) }}>规则详情</button>
+      <button type="button" className="icon" aria-label="关闭当前规则提示" onClick={() => setRuleAlertHits(current => current.slice(1))}><X size={17} /></button>
     </div>}
     {!loaded ? <div className="p-6 text-sm text-slate-300">{bootError ? <><p role="alert">无法连接本地服务：{bootError}</p><button className="button mt-3" onClick={() => setReload(current => current + 1)}>重试</button></> : '正在连接本地看盘服务…'}</div> :
       activePage === 'notifications' ? (
-        <NotificationsPage
-          alerts={alerts}
-          addAlert={addAlert}
-          resetAlert={resetAlert}
-          removeAlert={removeAlert}
-          onSelectSymbol={jumpToSymbol}
-          onOpenConfirmation={() => setShowConfirmation(true)}
-          notify={notify}
-        />
+        <Suspense fallback={<PageFallback />}>
+          <NotificationsPage
+            alerts={alerts}
+            addAlert={addAlert}
+            resetAlert={resetAlert}
+            removeAlert={removeAlert}
+            onSelectSymbol={jumpToSymbol}
+            onOpenConfirmation={() => setShowConfirmation(true)}
+            notify={notify}
+          />
+        </Suspense>
+      ) : activePage === 'scanner' ? (
+        <Suspense fallback={<PageFallback />}>
+          <ScannerPage
+            watchSymbols={watchSymbols}
+            positionSymbols={positionSymbols}
+            quotes={quotes}
+            onSelectSymbol={jumpToSymbol}
+            onInspectHit={inspectRuleHit}
+            notify={notify}
+          />
+        </Suspense>
       ) : activePage === 'rules' ? (
-        <RulesPage events={ruleEvents} onSelect={jumpToSymbol} />
+        <Suspense fallback={<PageFallback />}>
+          <RulesPage events={ruleEvents} onSelect={jumpToSymbol} onInspect={inspectRuleHit} />
+        </Suspense>
       ) : activePage === 'strategy' ? (
-        <StrategyPage notify={notify} />
+        <Suspense fallback={<PageFallback />}>
+          <StrategyPage notify={notify} />
+        </Suspense>
       ) : activePage === 'review' ? (
-        <ReviewPage theme={desktop ? desktopTheme : 'dark'} notify={notify} />
+        <Suspense fallback={<PageFallback />}>
+          <ReviewPage theme={desktop ? desktopTheme : 'dark'} notify={notify} />
+        </Suspense>
       ) : (
         <main className="workspace mx-auto grid max-w-[1920px] gap-4 p-4">
           <div className="sidebar min-w-0">
@@ -396,7 +494,7 @@ export default function App() {
           </div>
           <div className="market min-w-0">
             <Snapshot quote={quote} loading={loadingQuoteSymbol === selected} symbol={selected} timeZone={settings.time_zone} prediction={prediction} />
-            <StockChart series={candleCache[key] ?? null} interval={interval} setInterval={setInterval} scheme={settings.color_scheme} theme={desktop ? desktopTheme : undefined} timeZone={settings.time_zone} triggerPrice={prediction && (prediction.signal_type === 'PRE_GOLDEN_CROSS' || prediction.signal_type === 'PRE_DEATH_CROSS') ? prediction.trigger_price : null} costPrice={selectedPosition && selectedPosition.shares > 0 ? selectedPosition.avg_cost : null} defenseEval={defenseEval} onIndicatorsChange={setIndicators} error={chartError?.key === key ? chartError.message : ''} />
+            <StockChart series={candleCache[key] ?? null} interval={interval} setInterval={setInterval} scheme={settings.color_scheme} theme={desktop ? desktopTheme : undefined} timeZone={settings.time_zone} triggerPrice={prediction && (prediction.signal_type === 'PRE_GOLDEN_CROSS' || prediction.signal_type === 'PRE_DEATH_CROSS') ? prediction.trigger_price : null} costPrice={selectedPosition && selectedPosition.shares > 0 ? selectedPosition.avg_cost : null} defenseEval={defenseEval} overlay={activeOverlay} onClearOverlay={() => setActiveOverlay(null)} onIndicatorsChange={setIndicators} error={chartError?.key === key ? chartError.message : ''} />
             <OrdersPanel />
           </div>
           <TradingWorkspace symbol={selected} quotes={quotes} positions={positions} selectSymbol={setSelected} onPositionsChange={handlePositionsChange} onRefreshPositions={refreshPositions} plans={plans} notify={notify} remove={removePlan} />
@@ -404,6 +502,19 @@ export default function App() {
       )}
     {showSettings && <SettingsModal settings={settings} close={closeSettings} save={saveSettings} />}
     {showConfirmation && <ConfirmationDialog close={() => setShowConfirmation(false)} />}
+    <CommandPalette
+      open={showPalette}
+      symbols={symbols}
+      desktop={desktop}
+      desktopTheme={desktopTheme}
+      colorScheme={settings.color_scheme}
+      onClose={() => setShowPalette(false)}
+      onNavigate={setActivePage}
+      onSelectSymbol={jumpToSymbol}
+      onToggleTheme={toggleTheme}
+      onToggleColorScheme={() => void toggleColors()}
+      onOpenSettings={() => setShowSettings(true)}
+    />
     {toast && <div role="status" className="apple-toast">{toast}</div>}
   </div>
 }
