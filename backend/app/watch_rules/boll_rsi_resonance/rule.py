@@ -48,6 +48,11 @@ class Parameters(BaseModel):
     emit_exit_signals: bool = True
     track_lookback_bars: int = Field(default=30, ge=5, le=80)
     max_bar_age_bars: int = Field(default=4, ge=1, le=12)
+    # 以下 3 项正向吸收开关默认全部关闭，确保既有行为 100% 向后兼容
+    exclude_new_low_bar: bool = False
+    new_low_lookback: int = Field(default=20, ge=5, le=60)
+    confirm_break_prev_high: bool = False
+    macd_pos_bear_cross_cooldown_days: int = Field(default=0, ge=0, le=20)
 
 
 @dataclass(slots=True)
@@ -152,6 +157,83 @@ def _lookup_prior(points: list[_DailyTrendPoint] | list[_QqqTrendPoint], target_
         else:
             break
     return chosen
+
+
+def _calc_ema(values: list[float], period: int) -> list[float | None]:
+    """计算标准 EMA（首值用前 period 根算术均值初始化）。"""
+    out: list[float | None] = [None] * len(values)
+    if len(values) < period:
+        return out
+    seed = sum(values[:period]) / float(period)
+    out[period - 1] = seed
+    k = 2.0 / (period + 1.0)
+    prev = seed
+    for i in range(period, len(values)):
+        cur = values[i] * k + prev * (1.0 - k)
+        out[i] = cur
+        prev = cur
+    return out
+
+
+def _build_macd_pos_bear_cross_days(daily_bars: list[Candle]) -> tuple[list[date], list[date], bool]:
+    """预计算已闭合日线 MACD(12,26,9) 零轴上方死叉（DIF>0）交易日列表。
+
+    返回：(可用日线交易日列表, 触发零轴上方死叉的交易日列表, 是否预热充足>=35根)。
+    """
+    if len(daily_bars) < 35:
+        return [market_day(b.time, '1d') for b in daily_bars], [], False
+    sorted_bars = sorted(daily_bars, key=lambda b: b.time)
+    closes = [b.close for b in sorted_bars]
+    ema12 = _calc_ema(closes, 12)
+    ema26 = _calc_ema(closes, 26)
+    dif: list[float | None] = [
+        (f - s) if (f is not None and s is not None) else None
+        for f, s in zip(ema12, ema26)
+    ]
+    valid_start = next((idx for idx, v in enumerate(dif) if v is not None), None)
+    if valid_start is None:
+        return [market_day(b.time, '1d') for b in sorted_bars], [], False
+    dif_tail = [float(v) for v in dif[valid_start:]]
+    dea_tail = _calc_ema(dif_tail, 9)
+    dea: list[float | None] = [None] * valid_start + dea_tail
+
+    all_days = [market_day(b.time, '1d') for b in sorted_bars]
+    cross_days: list[date] = []
+    for i in range(1, len(sorted_bars)):
+        d_prev, d_now = dif[i - 1], dif[i]
+        e_prev, e_now = dea[i - 1], dea[i]
+        if None in (d_prev, d_now, e_prev, e_now):
+            continue
+        assert d_prev is not None and d_now is not None and e_prev is not None and e_now is not None
+        # 仅取 DIF > 0 的零轴上方死叉（实证与 252 日高位分位效果一致且零额外阈值参数）
+        if d_prev >= e_prev and d_now < e_now and d_now > 0.0:
+            cross_days.append(all_days[i])
+    return all_days, cross_days, True
+
+
+def _is_in_macd_cooldown(
+    target_day: date,
+    all_days: list[date],
+    cross_days: list[date],
+    cooldown_days: int,
+    inclusive: bool,
+) -> bool:
+    """严格因果检查 target_day 之前（或含当日，仅 1d）最近 cooldown_days 个交易日内是否有 DIF>0 死叉。"""
+    if cooldown_days <= 0 or not cross_days:
+        return False
+    eligible = [d for d in all_days if ((d <= target_day) if inclusive else (d < target_day))]
+    if not eligible:
+        return False
+    window_set = set(eligible[-cooldown_days:])
+    return any(cd in window_set for cd in cross_days)
+
+
+def _is_new_low_bar(bars: list[Candle], i: int, lookback: int) -> bool:
+    """判定第 i 根已闭合柱 low 是否严格跌破此前 lookback 根柱最低价。"""
+    if i < lookback or lookback <= 0:
+        return False
+    prev_min = min(b.low for b in bars[i - lookback : i])
+    return bars[i].low < prev_min
 
 
 def _detect_entry(
@@ -345,6 +427,10 @@ class BollRsiResonanceRule:
             WatchRuleFieldSpec(key='emit_exit_signals', label='同时提示追踪出场', kind='boolean', default=True),
             WatchRuleFieldSpec(key='track_lookback_bars', label='出场回溯柱数', kind='number', default=30, minimum=5, maximum=80),
             WatchRuleFieldSpec(key='max_bar_age_bars', label='提示有效柱数', kind='number', default=4, minimum=1, maximum=12),
+            WatchRuleFieldSpec(key='exclude_new_low_bar', label='剔除信号柱创前N柱新低', kind='boolean', default=False),
+            WatchRuleFieldSpec(key='new_low_lookback', label='新低回看柱数', kind='number', default=20, minimum=5, maximum=60),
+            WatchRuleFieldSpec(key='confirm_break_prev_high', label='次柱收盘破信号柱高点确认', kind='boolean', default=False),
+            WatchRuleFieldSpec(key='macd_pos_bear_cross_cooldown_days', label='日线DIF>0死叉禁多天数（0关闭）', kind='number', default=0, minimum=0, maximum=20),
         ],
     )
 
@@ -361,7 +447,12 @@ class BollRsiResonanceRule:
 
     def intervals(self, config: WatchRuleConfig) -> tuple[Interval, ...]:
         p = Parameters.model_validate(config.params)
-        if p.require_daily_trend and p.direction != 'short_only' and p.interval != '1d':
+        need_daily = (
+            (p.require_daily_trend or p.macd_pos_bear_cross_cooldown_days > 0)
+            and p.direction != 'short_only'
+            and p.interval != '1d'
+        )
+        if need_daily:
             return ('1d', p.interval)
         return (p.interval,)
 
@@ -391,13 +482,19 @@ class BollRsiResonanceRule:
         if now - closed_time(last.time, p.interval) > max_age:
             return None
 
-        # 预计算前一日日线知行多头与 QQQ MA50 索引（严格因果，缺失时拦截多单）
+        # 预计算前一日日线知行多头、QQQ MA50 与日线 MACD(DIF>0) 死叉索引（严格因果）
         inclusive_day = p.interval == '1d'
-        daily_idx = _build_daily_trend_index(candles.get('1d') or []) if p.require_daily_trend else []
+        daily_bars = candles.get('1d') or []
+        daily_idx = _build_daily_trend_index(daily_bars) if p.require_daily_trend else []
         qqq_source = (benchmarks or {}).get(('QQQ', '1d'))
         if qqq_source is None and symbol == 'QQQ':
             qqq_source = candles.get('1d')
         qqq_idx = _build_qqq_ma50_index(qqq_source or []) if p.require_qqq_bull else []
+        macd_all_days: list[date] = []
+        macd_cross_days: list[date] = []
+        macd_ready = False
+        if p.macd_pos_bear_cross_cooldown_days > 0:
+            macd_all_days, macd_cross_days, macd_ready = _build_macd_pos_bear_cross_days(daily_bars)
 
         def check_long_gates(bar_time: int) -> tuple[bool, _DailyTrendPoint | None, _QqqTrendPoint | None]:
             b_day = market_day(bar_time, p.interval)
@@ -411,7 +508,40 @@ class BollRsiResonanceRule:
                 qt = _lookup_prior(qqq_idx, b_day, inclusive=inclusive_day)
                 if qt is None or not qt.is_bull:
                     return False, None, None
+            if p.macd_pos_bear_cross_cooldown_days > 0 and macd_ready:
+                if _is_in_macd_cooldown(b_day, macd_all_days, macd_cross_days, p.macd_pos_bear_cross_cooldown_days, inclusive=inclusive_day):
+                    return False, None, None
             return True, dt, qt
+
+        def eval_entry_at(i: int) -> tuple[Side | None, _DailyTrendPoint | None, _QqqTrendPoint | None]:
+            """判定第 i 根已闭合柱是否构成最终入场信号（支持可选新低剔除与次柱破前高确认）。"""
+            if p.confirm_break_prev_high:
+                if i < 2:
+                    return None, None, None
+                prev_side = _detect_entry(seq, i - 1, upper, lower, rsi, p)
+                if prev_side != 'long':
+                    return None, None, None
+                if p.exclude_new_low_bar and _is_new_low_bar(seq, i - 1, p.new_low_lookback):
+                    return None, None, None
+                # 严格因果：仅在下一根已闭合柱收盘突破信号柱高点时确认触发
+                if seq[i].close <= seq[i - 1].high:
+                    return None, None, None
+                ok, dt, qt = check_long_gates(seq[i].time)
+                return ('long', dt, qt) if ok else (None, None, None)
+
+            side = _detect_entry(seq, i, upper, lower, rsi, p)
+            if side is None:
+                return None, None, None
+            if side == 'long':
+                if p.exclude_new_low_bar and _is_new_low_bar(seq, i, p.new_low_lookback):
+                    return None, None, None
+                ok, dt, qt = check_long_gates(seq[i].time)
+                return ('long', dt, qt) if ok else (None, None, None)
+            return side, None, None
+
+        data_quality_note: str | None = None
+        if p.macd_pos_bear_cross_cooldown_days > 0 and not macd_ready:
+            data_quality_note = 'daily_macd_insufficient_warmup'
 
         closes = [b.close for b in seq]
         mid, upper, lower = _calc_boll(closes, p.boll_period, p.boll_std)
@@ -419,31 +549,27 @@ class BollRsiResonanceRule:
 
         # 未开启出场提醒时，仅判定最后一根闭合柱是否触发共振入场，减少不必要回溯。
         if not p.emit_exit_signals:
-            side = _detect_entry(seq, last_idx, upper, lower, rsi, p)
+            side, dt, qt = eval_entry_at(last_idx)
             if side is None:
                 return None
-            dt, qt = None, None
-            if side == 'long':
-                ok, dt, qt = check_long_gates(last.time)
-                if not ok:
-                    return None
-            return self._build_entry_hit(symbol, p, source, last, side, mid[last_idx], upper[last_idx], lower[last_idx], rsi[last_idx], rsi[last_idx - 1], dt, qt)
+            return self._build_entry_hit(
+                symbol, p, source, last, side, mid[last_idx], upper[last_idx], lower[last_idx],
+                rsi[last_idx], rsi[last_idx - 1], dt, qt, data_quality=data_quality_note,
+            )
 
         start_idx = max(max(p.boll_period, p.rsi_period) + 1, last_idx - p.track_lookback_bars)
         pos: _TrackedPosition | None = None
         for i in range(start_idx, len(seq)):
             bar = seq[i]
             if pos is None:
-                side = _detect_entry(seq, i, upper, lower, rsi, p)
+                side, dt, qt = eval_entry_at(i)
                 if side is None:
                     continue
-                dt, qt = None, None
-                if side == 'long':
-                    ok, dt, qt = check_long_gates(bar.time)
-                    if not ok:
-                        continue
                 if i == last_idx:
-                    return self._build_entry_hit(symbol, p, source, bar, side, mid[i], upper[i], lower[i], rsi[i], rsi[i - 1], dt, qt)
+                    return self._build_entry_hit(
+                        symbol, p, source, bar, side, mid[i], upper[i], lower[i],
+                        rsi[i], rsi[i - 1], dt, qt, data_quality=data_quality_note,
+                    )
                 pos = _open_position(side, i, bar, p)
             else:
                 exit_event = _step_position(pos, bar, p)
@@ -468,6 +594,7 @@ class BollRsiResonanceRule:
         prev_rsi_v: float | None,
         daily_pt: _DailyTrendPoint | None,
         qqq_pt: _QqqTrendPoint | None,
+        data_quality: str | None = None,
     ) -> WatchRuleHit:
         pos = _open_position(side, 0, bar, p)
         is_long = side == 'long'
@@ -505,6 +632,8 @@ class BollRsiResonanceRule:
         if qqq_pt is not None:
             details['qqq_close'] = round(qqq_pt.close, 4)
             details['qqq_ma50'] = round(qqq_pt.ma50, 4)
+        if data_quality is not None:
+            details['data_quality'] = data_quality
 
         price_lines.append({'price': round(pos.active_exit_line, 4), 'color': '#ff453a', 'title': '初始止损' if p.exit_mode != 'trailing_1p' else '追踪止损', 'style': 'dashed'})
 

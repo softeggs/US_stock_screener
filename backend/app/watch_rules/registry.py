@@ -11,6 +11,7 @@ from .base import (NY, WatchRuleBatchRow, WatchRuleBatchScanResult, WatchRuleCon
                    WatchRuleHandler, WatchRuleItem, WatchRuleScanResult, config_digest,
                    filter_completed_candles)
 from .boll_rsi_resonance.rule import BollRsiResonanceRule
+from .connors_rsi2_guarded.rule import ConnorsRsi2GuardedRule
 from .custom_condition.rule import CustomConditionRule
 from .defense_lines.rule import DefenseLinesRule
 from .event_calendar.rule import EventCalendarRule
@@ -42,6 +43,7 @@ RULES: dict[str,WatchRuleHandler]={
         RsiMidlinePullbackRule(),
         LowVolLeaderRule(),
         BollRsiResonanceRule(),
+        ConnorsRsi2GuardedRule(),
     )
 }
 

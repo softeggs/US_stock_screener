@@ -190,13 +190,13 @@ def test_all_ten_rules_registered_and_new_rules_default_off(tmp_path: Path, monk
         'three_elements', 'defense_lines', 'ma_cross',
         'custom_condition', 'volume_surge', 'event_calendar',
         'platform_breakout', 'ma_squeeze_breakout', 'rsi_midline_pullback', 'low_vol_leader',
-        'boll_rsi_resonance',
+        'boll_rsi_resonance', 'connors_rsi2_guarded',
     }
     with TestClient(create_app(tmp_path)) as client:
         rows = client.get('/api/watch-rules').json()
         by_id = {r['definition']['id']: r for r in rows}
         assert set(by_id) == expected
-        for rid in ('custom_condition', 'volume_surge', 'event_calendar', 'platform_breakout', 'ma_squeeze_breakout', 'rsi_midline_pullback', 'low_vol_leader', 'boll_rsi_resonance'):
+        for rid in ('custom_condition', 'volume_surge', 'event_calendar', 'platform_breakout', 'ma_squeeze_breakout', 'rsi_midline_pullback', 'low_vol_leader', 'boll_rsi_resonance', 'connors_rsi2_guarded'):
             assert by_id[rid]['config']['enabled'] is False
 
         # custom_condition 非法字段/表达式必须返回 422 拒收
@@ -624,3 +624,131 @@ def test_watch_rule_ras_outbox_and_formatting(tmp_path: Path) -> None:
     assert len(evs_ras) == 1
     hist2 = storage2.relay_history()
     assert len(hist2) == 1 and hist2[0].symbol == 'AMD' and hist2[0].kind == 'watch_rule'
+
+
+def test_connors_rsi2_guarded_rule_and_gates() -> None:
+    """校验 Connors RSI-2 规则的 Wilder RSI、prev_high/sma5 退出参考、知行门控与 QQQ Fail-Closed。"""
+    from app.watch_rules.base import WatchRuleConfig, closed_time
+    from app.watch_rules.connors_rsi2_guarded.rule import ConnorsRsi2GuardedRule, _wilder_rsi
+
+    assert _wilder_rsi([10.0, 10.0, 10.0, 11.0]) == [None, None, 50.0, 100.0]
+    assert _wilder_rsi([10.0, 9.0, 8.0])[2] == 0.0
+
+    rule = ConnorsRsi2GuardedRule()
+    default_cfg = rule.normalize(WatchRuleConfig())
+    assert default_cfg.params['rsi_threshold'] == 10.0
+    assert default_cfg.params['sma_trend_period'] == 200
+    assert default_cfg.params['exit_mode'] == 'prev_high'
+    assert default_cfg.params['require_zhixing_bull'] is False
+    assert default_cfg.params['qqq_gate'] is False
+    assert rule.intervals(default_cfg) == ('1d',)
+    assert rule.benchmark_requests(default_cfg) == ()
+    assert rule.benchmark_requests(rule.normalize(WatchRuleConfig(params={'qqq_gate': True}))) == (('QQQ', '1d'),)
+
+    # 构造 210 根上升日线 + 末尾 2 日急跌（仍高于 SMA200 且 Wilder RSI(2) < 10）
+    d_start = datetime.fromisoformat('2025-07-01T00:00:00+00:00')
+    closes = [100.0 + i * 0.5 for i in range(208)] + [200.0, 194.0]
+    bars = [
+        Candle(time=int((d_start + timedelta(days=i)).timestamp()), open=c + 0.5, high=c + 1.0, low=c - 0.5, close=c, volume=10000)
+        for i, c in enumerate(closes)
+    ]
+    now_d = closed_time(bars[-1].time, '1d')
+
+    # 默认配置命中 entry（schema 合法 stage='confirmed'，业务类型通过 details.signal_type='entry_long' 区分）
+    hit = rule.evaluate('NVDA', default_cfg, {'1d': bars}, 'alpaca', now_d)
+    assert hit is not None and hit.stage == 'confirmed' and hit.details['signal_type'] == 'entry_long' and hit.details['rsi2'] < 10.0
+    assert hit.details['exit_ref_price'] == round(bars[-2].high, 4)
+    assert hit.details['overlay']['markers'] and hit.details['overlay']['price_lines']
+
+    # 样本不足安全跳过
+    assert rule.evaluate('NVDA', default_cfg, {'1d': bars[:100]}, 'alpaca', now_d) is None
+
+    # 开启 QQQ 门控：缺失基准或空头基准必须 Fail-Closed 拦截；多头基准放行
+    qqq_cfg = rule.normalize(WatchRuleConfig(params={'qqq_gate': True}))
+    assert rule.evaluate('NVDA', qqq_cfg, {'1d': bars}, 'alpaca', now_d, benchmarks=None) is None
+    qqq_bear = [
+        Candle(time=bars[i].time, open=500.0 - i, high=501.0 - i, low=499.0 - i, close=500.0 - i, volume=10000)
+        for i in range(len(bars))
+    ]
+    qqq_bull = [
+        Candle(time=bars[i].time, open=400.0 + i * 0.5, high=401.0 + i * 0.5, low=399.0 + i * 0.5, close=400.0 + i * 0.5, volume=10000)
+        for i in range(len(bars))
+    ]
+    assert rule.evaluate('NVDA', qqq_cfg, {'1d': bars}, 'alpaca', now_d, benchmarks={('QQQ', '1d'): qqq_bear}) is None
+    assert rule.evaluate('NVDA', qqq_cfg, {'1d': bars}, 'alpaca', now_d, benchmarks={('QQQ', '1d'): qqq_bull}) is not None
+
+    # 离场参考：昨日 RSI(2) < 10，今日收盘突破前日高点 -> stage='preview' + signal_type='exit_ref_long'
+    exit_bars = bars + [
+        Candle(time=bars[-1].time + 86400, open=195.0, high=203.0, low=194.5, close=202.5, volume=12000)
+    ]
+    exit_hit = rule.evaluate('NVDA', default_cfg, {'1d': exit_bars}, 'alpaca', closed_time(exit_bars[-1].time, '1d'))
+    assert exit_hit is not None and exit_hit.stage == 'preview' and exit_hit.details['signal_type'] == 'exit_ref_long'
+
+    # sma5 离场模式也能正常判定
+    sma5_cfg = rule.normalize(WatchRuleConfig(params={'exit_mode': 'sma5'}))
+    sma5_hit = rule.evaluate('NVDA', sma5_cfg, {'1d': exit_bars}, 'alpaca', closed_time(exit_bars[-1].time, '1d'))
+    assert sma5_hit is not None and sma5_hit.stage == 'preview' and sma5_hit.details['signal_type'] == 'exit_ref_long' and sma5_hit.details['exit_mode'] == 'sma5'
+
+
+def test_boll_rsi_new_optional_switches_and_backward_compat() -> None:
+    """校验 BOLL+RSI 3 个新增正向开关默认值关闭且逐一按无前视口径生效。"""
+    from app.watch_rules.base import WatchRuleConfig, closed_time
+    from app.watch_rules.boll_rsi_resonance.rule import (
+        BollRsiResonanceRule,
+        _build_macd_pos_bear_cross_days,
+        _is_in_macd_cooldown,
+        _is_new_low_bar,
+    )
+
+    rule = BollRsiResonanceRule()
+    base_cfg = rule.normalize(WatchRuleConfig())
+    assert base_cfg.params['exclude_new_low_bar'] is False
+    assert base_cfg.params['new_low_lookback'] == 20
+    assert base_cfg.params['confirm_break_prev_high'] is False
+    assert base_cfg.params['macd_pos_bear_cross_cooldown_days'] == 0
+
+    # 1. 新低柱剔除开关
+    h_base = ts('2026-03-03T10:00:00-05:00')
+    long_closes = [100.0 + (0.6 if i % 2 == 0 else -0.6) for i in range(20)] + [98.5, 97.5, 96.0, 98.5]
+    hour_bars = [
+        Candle(time=h_base + idx * 3600, open=long_closes[idx - 1] if idx > 0 else c, high=c + 0.8, low=c - 0.8, close=c, volume=1000)
+        for idx, c in enumerate(long_closes)
+    ]
+    # 人为把最后信号柱 low 压到全序列新低
+    hour_bars[-1] = Candle(time=hour_bars[-1].time, open=hour_bars[-1].open, high=hour_bars[-1].high, low=90.0, close=hour_bars[-1].close, volume=1000)
+    assert _is_new_low_bar(hour_bars, len(hour_bars) - 1, 20) is True
+    now_h = closed_time(hour_bars[-1].time, '1h')
+    no_gate_base = rule.normalize(WatchRuleConfig(params={'require_daily_trend': False, 'require_qqq_bull': False, 'emit_exit_signals': False}))
+    assert rule.evaluate('NVDA', no_gate_base, {'1h': hour_bars}, 'alpaca', now_h) is not None
+    excl_cfg = rule.normalize(WatchRuleConfig(params={'require_daily_trend': False, 'require_qqq_bull': False, 'emit_exit_signals': False, 'exclude_new_low_bar': True, 'new_low_lookback': 20}))
+    assert rule.evaluate('NVDA', excl_cfg, {'1h': hour_bars}, 'alpaca', now_h) is None
+
+    # 2. 次柱收盘破信号柱高点确认开关（严格因果：信号柱本身不发，t+1 收盘 > high[t] 才发）
+    hour_bars[-1] = Candle(time=hour_bars[-1].time, open=hour_bars[-1].open, high=hour_bars[-1].close + 0.5, low=hour_bars[-1].close - 0.5, close=hour_bars[-1].close, volume=1000)
+    confirm_cfg = rule.normalize(WatchRuleConfig(params={'require_daily_trend': False, 'require_qqq_bull': False, 'emit_exit_signals': False, 'confirm_break_prev_high': True}))
+    assert rule.evaluate('NVDA', confirm_cfg, {'1h': hour_bars}, 'alpaca', now_h) is None
+    weak_next = hour_bars + [Candle(time=hour_bars[-1].time + 3600, open=98.5, high=99.2, low=98.2, close=98.8, volume=1000)]
+    assert rule.evaluate('NVDA', confirm_cfg, {'1h': weak_next}, 'alpaca', closed_time(weak_next[-1].time, '1h')) is None
+    strong_next = hour_bars + [Candle(time=hour_bars[-1].time + 3600, open=98.6, high=99.8, low=98.5, close=99.5, volume=1000)]
+    c_hit = rule.evaluate('NVDA', confirm_cfg, {'1h': strong_next}, 'alpaca', closed_time(strong_next[-1].time, '1h'))
+    assert c_hit is not None and c_hit.details['signal_type'] == 'entry_long'
+
+    # 3. 日线 MACD(DIF>0) 死叉冷却开关（预热不足备注 data_quality 且不偷看当日）
+    short_d = [Candle(time=ts('2026-02-01T00:00:00+00:00') + i * 86400, open=100, high=101, low=99, close=100, volume=1000) for i in range(10)]
+    macd_cfg = rule.normalize(WatchRuleConfig(params={'require_daily_trend': False, 'require_qqq_bull': False, 'emit_exit_signals': False, 'macd_pos_bear_cross_cooldown_days': 5}))
+    assert rule.intervals(macd_cfg) == ('1d', '1h')
+    dq_hit = rule.evaluate('NVDA', macd_cfg, {'1d': short_d, '1h': hour_bars}, 'alpaca', now_h)
+    assert dq_hit is not None and dq_hit.details.get('data_quality') == 'daily_macd_insufficient_warmup'
+
+    # 构造先涨后微回落的 60 根日线，验证能检测到 DIF>0 死叉且冷却仅看严格早于 target_day 的交易日
+    d_base = datetime.fromisoformat('2026-01-01T00:00:00+00:00')
+    d_vals = [100.0 + i * 0.8 for i in range(45)] + [135.0 - j * 1.1 for j in range(15)]
+    d_bars = [Candle(time=int((d_base + timedelta(days=i)).timestamp()), open=v, high=v + 0.5, low=v - 0.5, close=v, volume=10000) for i, v in enumerate(d_vals)]
+    all_days, cross_days, ready = _build_macd_pos_bear_cross_days(d_bars)
+    assert ready is True and len(cross_days) >= 1
+    first_cross = cross_days[0]
+    # 当天（inclusive=False）不得提前看到当日收盘的死叉；下一日可见
+    assert _is_in_macd_cooldown(first_cross, all_days, cross_days, 5, inclusive=False) is False
+    next_idx = all_days.index(first_cross) + 1
+    if next_idx < len(all_days):
+        assert _is_in_macd_cooldown(all_days[next_idx], all_days, cross_days, 5, inclusive=False) is True
