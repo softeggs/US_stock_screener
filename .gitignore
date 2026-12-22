@@ -13,3 +13,16 @@ frontend/dist/
 nvda_sentiment_lab/.venv/
 nvda_sentiment_lab/data/
 nvda_sentiment_lab/outputs/
+*.egg-info/
+build/
+dist/
+*.duckdb
+*.duckdb.wal
+*.sqlite
+*.sqlite3
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
+*.parquet
+model.txt
+

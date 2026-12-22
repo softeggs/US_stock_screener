@@ -1,136 +1,98 @@
-# 美股看盘 · 汇丰香港双工作区（形态 A）
+# 美股量化模型实验室
 
-左侧使用本地终端查看自选、盘口、指标和预警；右侧在独立浏览器窗口打开汇丰香港官网，由用户手动核对并提交交易。终端不会访问网银页面内容，不保存网银凭证，也不会自动保活或下单。
+本工作树（`feature/trading-model`）负责历史行情、训练、回测与模拟决策，不执行实盘交易。桌面看盘、规则提示及汇丰同步由同级 `US_stock_screener`（`main`）维护，参见[模块开发规范](../US_stock_screener/docs/MODULE_DEVELOPMENT_GUIDE.md)（需同时检出主线工作树）。入场三要素尚未纳入模型策略或特征。
 
-## Windows 桌面 GUI
+## 模块地图
 
-首次使用先按下方“Windows 一键启动”准备 Python 3.12、Node.js、后端虚拟环境及前端依赖，然后在项目根目录执行：
+| 模块 | 职责 |
+| --- | --- |
+| [cli.py](trading_model_lab/cli.py)、[config.py](trading_model_lab/config.py) | `sync` / `train` 命令、标的池和共享路径。 |
+| [warehouse.py](trading_model_lab/warehouse.py)、[data_providers.py](trading_model_lab/data_providers.py) | 行情来源、DuckDB 入库与 Parquet 缓存。 |
+| [time_alignment.py](trading_model_lab/time_alignment.py)、[features.py](trading_model_lab/features.py)、[indicators.py](trading_model_lab/indicators.py)、[regime.py](trading_model_lab/regime.py) | 点时数据对齐、特征、技术指标与大盘宏观门控。 |
+| [strategies.py](trading_model_lab/strategies.py)、[risk.py](trading_model_lab/risk.py) | S1～S5 白盒先验、退出配置和风险限制。 |
+| [trainer.py](trading_model_lab/trainer.py)、[models.py](trading_model_lab/models.py) | 元标签、时序验证、独立阈值校准和模型推断。 |
+| [simulator.py](trading_model_lab/simulator.py)、[ledger.py](trading_model_lab/ledger.py) | 回测、虚拟持仓及本地模拟账本，不读写真实订单。 |
+| [evidence.py](trading_model_lab/evidence.py)、[composite.py](trading_model_lab/composite.py) | 回测数据/权重 SHA-256 指纹与自动前视抽检、跨策略排名归一与退出信号来源投影（防幽灵平仓）。 |
+| [registry.py](trading_model_lab/registry.py)、[sync_registry.py](trading_model_lab/sync_registry.py)、[model_manifests/](model_manifests/) | 注册与分发模型清单；仓库仅归档轻量元数据。 |
 
-```powershell
-cd desktop
-npm install
-node node_modules/electron/install.js
-```
+## 共享运行态
 
-之后双击项目根目录的 `启动看盘GUI.cmd`。看盘内容显示在独立桌面窗口；点击汇丰入口会在系统默认浏览器打开，汇丰扩展仍在外部浏览器中使用。GUI 会复用已运行的本机服务，缺少服务时自动启动。关闭窗口会隐藏到系统托盘；双击托盘图标重新打开，右键选择“退出”结束 GUI，并停止它自行启动的服务。已有独立服务由原启动方式管理。
+默认根目录 `~/.us_stock_screener/registry/`；要隔离实验或测试，设置 `QUANT_REGISTRY_DIR` 为单独目录。`QUANT_MANIFESTS_DIR` 覆盖仓库侧清单目录，不改变共享权重目录。
 
-此版本依赖本机项目目录、Python 虚拟环境和前端依赖，尚不是独立安装包；既有网页入口继续可用。
+| 运行态路径 | 内容 |
+| --- | --- |
+| `market_warehouse.duckdb`、`market_cache/` | 历史行情和 Parquet 分区缓存。 |
+| `weights/<version>/model.txt` | 模型权重。 |
+| `manifests/<version>/` | 共享清单镜像。 |
+| `simulation_ledger.sqlite` | 回测和模拟账本，与汇丰仓位、订单隔离。 |
 
-## 在手机上接收价格预警
+归档时用 `v0.x.y` 加可读方案后缀，并将 `manifest.json`、`params.json`、`eval_summary.json` 保存到仓库和共享镜像。**不覆盖旧权重，不自动切换默认模型。** 不将新增 `.duckdb`、`.sqlite`、`model.txt`、`.parquet` 或本机配置、凭证入 Git。
 
-美股看盘支持将真实价格预警发送到 [Ras 通知平台开发入口](https://42.194.144.122)。配置完成后，后端运行期间可独立监测已配置的预警。通知包含触发条件、触发价、偏离阈值、北京时间及行情来源，行情可用时也包括日涨跌、日内区间和成交量。通知把截至触发时已收盘的 5 分钟、15 分钟和 1 小时 K 线合成一张 PNG，标出预警线、触发价、MA5 和 MA20。15 分钟和 1 小时图还包含布林带 BOLL(20,2) 与 RSI(14)。部分周期缺失时仍发送其余图表，全部缺失时发送文字。模拟行情只在本机演示，不会外发。
+## 同步与训练
 
-1. 在 [Ras 管理台](https://42.194.144.122/admin) 配对接收设备，建立通知组，然后为美股看盘单独注册发件应用并授予该组权限。
-2. 在项目根目录的 Windows PowerShell 安装依赖并运行配置向导。将占位的组编号换成管理台显示的实际值。默认发给整组，可追加一个或多个 --device <设备编号> 只发送到指定设备。
-
-   ```powershell
-   & ./backend/.venv/Scripts/python.exe -m pip install -r backend/requirements.txt
-   & ./backend/.venv/Scripts/python.exe backend/configure_ras_relay.py --group '<通知组编号>'
-   ```
-
-3. 配置向导默认使用固定 IP 的 HTTPS 开发入口。需要切回域名时，可在配置命令中加 --origin https://notify.lasi.club。按提示隐藏输入该发件 App 的凭据。它保存在当前设备的系统凭据库。本地 backend/data/ras-relay.json 仅保存通知组及可选的设备编号。重启看盘后端，打开「设置」查看转发状态和本地队列计数。
-4. 测试时在真实行情模式创建一条容易达到的价格预警，检查设置中的「中转已接收」，并在已配对设备上打开相应通知。测试完成后可删除这条预警。组内至少要有一个有效设备。
-
-相同的一次预警触发使用固定请求编号。网络中断时，后端自动使用原始正文和图表重试；重置预警后再次触发会生成新编号。队列保存在本机数据库，应用关闭时暂停处理，恢复运行后继续。要关闭远程发送，可移走本地目标配置文件并重启后端。自动运维环境也可以通过 RAS_NOTIFY_APP_TOKEN 环境变量提供发件凭据。
-
-## Windows 一键启动
-
-安装 **Python 3.12**（建议含 `py` 启动器）、**Node.js 20/22 LTS**（含 npm）及现代浏览器。在项目根目录运行：
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\start.ps1
-```
-
-脚本创建 `backend/.venv`、安装依赖、启动两个本地服务（Uvicorn `127.0.0.1:8000`、Vite `127.0.0.1:5173`），探活后打开 `http://localhost:5173`。关闭两个服务窗口即可停止。若启动失败，先检查端口是否被占用；不要把服务端口暴露到局域网或公网。
-
-## macOS 本机启动
-
-安装 **Python 3.12** 和 **Node.js 20/22 LTS**（含 npm），在项目根目录启动 Electron。脚本准备本机依赖，桌面端启动或复用所需的回环服务。使用 `--prepare` 可以只准备依赖。
+示例从模型工作树根目录运行，使用已准备的主线 Python 3.12 虚拟环境。若缺实验室依赖，先执行 `../US_stock_screener/backend/.venv/bin/python -m pip install -e .`，依赖声明见 [pyproject.toml](pyproject.toml)。
 
 ```sh
-./start-macos.sh
+# 按核心池增量同步已有数仓
+../US_stock_screener/backend/.venv/bin/python -m trading_model_lab.cli sync --universe core
+# 限定标的；--symbols 优先于 --universe
+../US_stock_screener/backend/.venv/bin/python -m trading_model_lab.cli sync --symbols NVDA AMD
+# 显式历史回补，范围较大，结果受上游权限与保留期限制
+../US_stock_screener/backend/.venv/bin/python -m trading_model_lab.cli sync --universe all --full
 ```
 
-首次配置通知时，从项目根目录运行 `backend/.venv/bin/python backend/configure_ras_relay.py --group <通知组编号>`，按提示将发件凭据保存到系统钥匙串。重启本地后端以加载配置。使用「通知确认」选择接收设备、填写问题并发送。选中一条确认记录后，GUI 会主动查询回复。收到回复后可以从这条记录发起下一轮。
+> [!WARNING]
+> `train` 必须显式指定未占用的 `--version`。CLI 默认值 `v0.2.0-lgbm-tech-oos` 已归档，不要照抄默认值重训。运行前检查仓库清单、共享清单和权重目录均无该版本。
 
-如果首次发送没有得到结果，在确认记录里选择「重试原通知」会复用原始请求。需要支持反馈协议的 Ras Notify 服务才能发起确认。
-
-### 价格预警回复
-
-创建价格预警时勾选「触发后询问是否查看持仓或挂单」。真实价格触发后，Ras 网页通知详情会提供「查看持仓信息」和「查看挂单信息」。第一份有效回复结束本轮，发件端定期查询回复，随后只向作答设备回传触发标的的本机记录。
-
-持仓回传显示总股数、可用股数、平均成本和记录更新时间。挂单回传显示本机最近同步的待成交记录及同步时间，最多列出最近 12 笔。这些明细放在图片附件里，可打开通知详情查看。锁屏显示通用摘要。回复窗口为触发后的 24 小时，设置页可查看反馈等待、回传和失败计数。
-
-## Edge 汇丰持仓扩展（macOS / Windows）
-
-1. 在本机启动看盘服务。macOS 按上节启动桌面 GUI，Windows 运行 `start.ps1`。
-2. Edge 打开 `edge://extensions`，启用开发人员模式，选择“加载解压缩的扩展”并加载 `edge-extension` 文件夹。
-3. 用户本人手动登录汇丰投资平台，在扩展弹窗启用后台检查。扩展使用专用后台页面检查持仓和订单；核对预览后分别确认同步。
-4. 当前扩展无法证明页面完整包含所有分页仓位，故同步只更新识别到的仓位，不删除本地未显示的仓位。MCP 只读工具 `screener_get_hsbc_connection_status` 查询连接状态；3 分钟无更新后为未知。
-
-扩展只读取页面 DOM，不读取 Cookie/密码，不自动登录、不处理验证码、不执行交易。详细权限与状态定义见 [edge-extension/README.md](edge-extension/README.md)。启用扩展前请停用旧 Tampermonkey 用户脚本，避免重复同步。
-
-## 汇丰交易状况订单统计
-
-1. 更新/重新加载 Edge 扩展后，在 Edge 打开汇丰「交易状况」页面，选择所需日期范围与市场/筛选条件。
-2. 打开扩展弹窗，点击「检查当前页订单」，核对预览与当前页数量，再点击「确认同步本页订单」。重复检查会按汇丰交易编号更新，不会重复计数。
-3. 若页面存在分页，由用户手动切换到下一页并再次检查、确认；订单面板按「已成交 / 待成交 / 已失效」分类，可按股票/方向查看，并展示按股票及买卖方向汇总的委托金额、成交金额和剩余股数。
-4. 汇丰部分成交/取消等订单的成交与余下数量若未显示，需要在汇丰页面手动展开该行数量详情后再检查。未知状态或字段不完整时整批拒绝同步。
-5. 此同步仅读取已登录页面当前可见 DOM，经用户确认后写入本机；不自动翻页、登录、点击订单或操作交易。汇总只覆盖已经手动同步过的当前可见页，不代表自动全历史/全分页。
-6. 汇总金额按采集到的委托价格乘以对应数量计算，并非实际成交价或含费用的结算金额；市价订单缺少价格时无法计算金额。止蚀限价订单的详情匹配方式见扩展说明。
-
-## 行情和代理
-
-1. 在「设置」中按 Clash 的实际 HTTP / Mixed 端口选择 `Clash 7890`、`Clash Verge 7897`，或输入实际 `http://127.0.0.1:端口`。本机使用 Clash 无需开启允许局域网连接。不需要代理时选「直连」。
-2. 点击「测试连通性」查看到 Yahoo Finance 的延迟或错误；测试使用当前输入，点击保存才改变行情配置。
-3. `自动`默认用 Yahoo；可在 [Finnhub](https://finnhub.io/) 免费注册并从 Dashboard 获取 API Key，填入设置后，「自动」和「Finnhub」优先取 Finnhub 现价，Yahoo 补充盘口和历史 K 线。配额、权限和行情延迟以上游为准。
-4. 上游不可用时显示 `Mock 模拟`；显式选择「模拟演示」可离线体验所有功能。实时源未提供的字段会显示 `—`，不会用模拟值填充实时盘口。报价与 K 线分开标注来源；行情可能延迟或停留在上一交易时段，关注时间戳并以券商为准。
-
-自选、预警、交易计划保存在 `backend/data/screener.db`；配置和 Finnhub Key 明文存于本机 `backend/data/settings.json`，不要分享这些文件。页面连接后才监测预警：自动回退时模拟报价不触发真实预警，显式 Mock 模式可以触发演示预警。点击「启用提示音」授权浏览器播放声音。
-
-## 左右分屏操作
-
-- 左边选择股票、切换 K 线周期并勾选指标；十字光标显示对应 OHLCV 和指标值。预警触发后可重置或删除；重置后若条件仍满足，下一轮可再次触发。
-- 点击「右半屏打开汇丰网银」打开官方页面。浏览器若拦截窗口或忽略定位，允许本站弹窗，或用官网链接及 `Win + ←` / `Win + →` 将两窗口贴靠。核对官网域名后自行登录。
-- 可开启 10 分钟循环提醒，归零后回网银手动确认会话。提醒不代表网银会话仍有效，浏览器后台限速或休眠可能延后提示。
-- 计算器按预算向下取整股数，预算不足一股不生成计划；佣金单列，止损和盈亏比仅是参考估算。复制代码、限价、股数或备忘，在网银核对报价、股数、费用和风险后**手动**提交。保存交易计划不会提交委托。
-
-## 验证与手动运行
-
-```powershell
-# 项目根目录
-cd backend
-.\.venv\Scripts\python.exe -m pytest -v
-# 若系统临时目录不可写，加 --basetemp=.pytest_cache/work
-# 单独启动后端：.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
-cd ..\frontend
-npm install
-npm run build
-# 单独启动前端：npm run dev
+```sh
+# 将占位后缀替换为本次唯一的实验标识；日期仅示范协议
+../US_stock_screener/backend/.venv/bin/python -m trading_model_lab.cli train \
+  --version 'v0.4.0-lgbm-<唯一实验标识>' --interval 15m --universe all \
+  --strategies S1,S4,S5 --pure-signals-only --exit-v2 --threshold 0.52 \
+  --train-end 2025-09-30 --val-start 2025-10-08 --val-end 2026-03-31 \
+  --holdout-start 2026-04-08
 ```
 
-后端测试使用隔离 SQLite/设置文件、冻结模拟时钟及模拟上游响应，不需要代理或真实 Key。Vite 构建包含 `tsc --noEmit`。
+- `--interval` 支持 `5m` / `15m`；`--universe` 支持 `all` / `core`；`--strategies` 接受逗号分隔的简写或完整 ID。
+- `--pure-signals-only` 默认生效；`--exit-v2` 选择 V2 退出配置。`--threshold` 是独立验证集无法校准时的回退值，不代表策略达标。
+- `--train-end`、`--val-start`、`--val-end`、`--holdout-start` 定义日历边界。`train` 生成模型归档，不等于已经执行历史留出回测。
 
-## MCP AI 看盘协同
+## 风险退出与时间切分
 
-看盘工具运行时内置了 MCP 服务，支持 AI 同步读取用户当前页面正在查看的股票、周期、已选指标，以及未选择的其他周期 K 线与金叉/死叉预测，方便新手实时问答讲解：
+- `EXIT_PROFILE_V2`：执行周期止损系数 `sl_atr_mult=2.4`、目标系数 `tp_atr_mult=3.6`、小时 ATR 系数 `atr_1h_mult=1.15`、持有上限 `max_hold_bars=48`、止损比例上限 `max_stop_pct=0.065`。按归档选择对应退出口径，不跨版本替换。
+- 用决策时已收盘且当时可见的 K 线对齐多周期特征；不能用当日未收盘日线，也不能用后见数据回填决策时点。当前元标签与模拟退出不完全等价：元标签用下一执行柱开盘和静态三栏，遇同柱止盈止损先计止损；独立回测须用约定的模拟退出和成本口径。
+- Train / Val / Holdout 按交易日日历划段，决策时间与标签终点均须落在所属区间，剔除跨界样本。训练内部 Walk-Forward 留 5 个交易日 Embargo。只用 Val 校准阈值；先冻结参数和验收门槛，达标才运行历史留出，不能看过留出后回头调参。
 
-- **Streamable HTTP 端点**：`http://127.0.0.1:8000/mcp`（随 `start.ps1` 自动启动）
-- **Stdio 本地桥接**（推荐用于 Antigravity / Claude Desktop / Cursor）：
+## 版本清单
 
-```json
-{
-  "mcpServers": {
-    "us-stock-screener": {
-      "command": "E:\\code\\US_stock_screener\\backend\\.venv\\Scripts\\python.exe",
-      "args": ["-m", "app.mcp_stdio"],
-      "env": {
-        "PYTHONPATH": "E:\\code\\US_stock_screener\\backend",
-        "SCREENER_API_BASE": "http://127.0.0.1:8000"
-      }
-    }
-  }
-}
+### 内置白盒（无需权重）
+
+| 版本 | 特征数 | 策略及退出 |
+| --- | ---: | --- |
+| `v0.0.0-rule-baseline` | 28 | S1～S5，既有默认白盒基线。 |
+| `v0.0.2-rule-v2` | 34 | S1～S5，V2 退出。 |
+| `v0.0.3-rule-core-v2` | 34 | S1/S4/S5，V2 退出。 |
+| `v0.0.4-rule-s5-v2` | 34 | 仅 S5，V2 退出。 |
+| `v0.0.5-rule-lightweight-3p` | 34 | 1h S6/S7，3%/6%/70% 三参数追踪止损（纯白盒双核基线）。 |
+
+当前未注册 `v0.0.1`。
+
+### 已归档 LightGBM（均非默认）
+
+| 版本 | 特征数 | 策略 | 评估摘要 |
+| --- | ---: | --- | --- |
+| [v0.1.0-lgbm-tech-v1](model_manifests/v0.1.0-lgbm-tech-v1/manifest.json) | 28 | S1～S5 | 旧协议 Walk-Forward OOS AUC 0.5011。 |
+| [v0.2.0-lgbm-tech-oos](model_manifests/v0.2.0-lgbm-tech-oos/manifest.json) | 34 | S1～S5 | Walk-Forward 折均 AUC 0.5047，Val AUC 0.4940，校准未找到正期望阈值。 |
+| [v0.2.1-lgbm-core-oos](model_manifests/v0.2.1-lgbm-core-oos/manifest.json) | 34 | S1/S4/S5 | Walk-Forward 折均 AUC 0.5059，Val AUC 0.5034。 |
+| [v0.3.0-lgbm-s5-oos](model_manifests/v0.3.0-lgbm-s5-oos/manifest.json) | 34 | 仅 S5 | Walk-Forward 折均 AUC 0.5461，Val AUC 0.5307；两项均未过 V0.3-A 门槛。 |
+| [v0.4.0-lgbm-lightweight-3p-oos](model_manifests/v0.4.0-lgbm-lightweight-3p-oos/manifest.json) | 34 | 1h S6/S7（3p） | Train 410 / Val 40，Walk-Forward OOS AUC 0.4973（折均 0.5420），Val AUC 0.5188，校准 `no_positive_ev_threshold`；5 棵树理论最大概率 0.4804 < 0.50 回退阈值，研发段与独立验证段回测均 0 成交，未跑赢 `v0.0.5-rule-lightweight-3p`。 |
+
+V0.3-A 未进入本轮历史留出回测，V0.3-B 尚未实现；这不影响早期版本已有的历史留出记录。归档仅表示可复现和可比较，不代表模型通过验收或具有实盘收益。
+
+## 本地测试
+
+```sh
+../US_stock_screener/backend/.venv/bin/python -m pytest -v trading_model_lab/tests
 ```
 
-提供 6 个只读工具：`screener_get_active_view`、`screener_get_full_analysis`、`screener_get_candles_and_indicators`、`screener_get_cross_prediction`、`screener_list_watchlist_overview`、`screener_get_hsbc_connection_status`。
+使用隔离路径与固定时序样本验证，不向共享账本写入、不运行实盘。涉及主线展示或 MCP 契约的改动，还需按[主线 README](../US_stock_screener/README.md#常用测试与构建命令)回归看盘接口和构建。

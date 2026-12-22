@@ -1,0 +1,64 @@
+{
+  "sample_count": 6319,
+  "strategy_hit_count": 1665,
+  "positive_label_rate": 0.3975,
+  "walk_forward_oos_auc": 0.5011,
+  "walk_forward_oos_accuracy": 0.5896,
+  "fold_aucs": [
+    0.6488,
+    0.4453,
+    0.5039
+  ],
+  "top10_feature_importance": [
+    {
+      "feature": "regime_vix_chg_pct",
+      "feature_cn": "恐慌指数^VIX日变动(%)",
+      "gain": 1527.61
+    },
+    {
+      "feature": "regime_vix_level",
+      "feature_cn": "恐慌指数^VIX水平",
+      "gain": 855.53
+    },
+    {
+      "feature": "tf1d_white_above_yellow_pct",
+      "feature_cn": "日线白线高于黄线(%)",
+      "gain": 672.74
+    },
+    {
+      "feature": "regime_qqq_vs_spy_5d",
+      "feature_cn": "QQQ相对SPY5日强弱(%)",
+      "gain": 640.28
+    },
+    {
+      "feature": "regime_smh_vs_qqq_5d",
+      "feature_cn": "SMH相对QQQ5日强弱(%)",
+      "gain": 595.47
+    },
+    {
+      "feature": "regime_tnx_level",
+      "feature_cn": "10Y美债利率水平(%)",
+      "gain": 254.66
+    },
+    {
+      "feature": "tf1h_white_above_yellow_pct",
+      "feature_cn": "1h白线高于黄线(%)",
+      "gain": 232.1
+    },
+    {
+      "feature": "tf1d_dist_white_pct",
+      "feature_cn": "日线偏离知行白线(%)",
+      "gain": 223.21
+    },
+    {
+      "feature": "tf1d_rsi14",
+      "feature_cn": "日线RSI(14)",
+      "gain": 214.23
+    },
+    {
+      "feature": "exec_vol_ratio_20",
+      "feature_cn": "成交量/20均量比",
+      "gain": 179.99
+    }
+  ]
+}
