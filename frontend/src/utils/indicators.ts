@@ -104,3 +104,74 @@ export function classifyDefenseLabel(close: number, white?: number, yellow?: num
     ? { label: '临近白线预警', tone: 'text-sky-300' }
     : { label: '双线上方', tone: 'text-emerald-400' }
 }
+
+export interface VolPoint {
+  time: number
+  volume: number | null
+  ma5?: number
+  ma10?: number
+}
+
+export function calcVOL(candles: Pick<Candle, 'time' | 'volume'>[], shortPeriod = 5, longPeriod = 10): VolPoint[] {
+  // 成交量及 N 日均量线；缺失或非有限 volume 按 0 参与窗口均值，同时保留原值供柱状图跳过异常点。
+  let shortSum = 0
+  let longSum = 0
+  const safeVol = (v: number | null | undefined) => (v != null && Number.isFinite(v) ? v : 0)
+  return candles.map(({ time, volume }, i) => {
+    const valid = volume != null && Number.isFinite(volume) ? volume : null
+    shortSum += safeVol(valid) - (i >= shortPeriod ? safeVol(candles[i - shortPeriod].volume) : 0)
+    longSum += safeVol(valid) - (i >= longPeriod ? safeVol(candles[i - longPeriod].volume) : 0)
+    return {
+      time,
+      volume: valid,
+      ma5: i >= shortPeriod - 1 ? shortSum / shortPeriod : undefined,
+      ma10: i >= longPeriod - 1 ? longSum / longPeriod : undefined,
+    }
+  })
+}
+
+export interface KDJPoint {
+  time: number
+  k: number
+  d: number
+  j: number
+}
+
+export function calcKDJ(
+  candles: Pick<Candle, 'time' | 'high' | 'low' | 'close'>[],
+  period = 9,
+  kSmooth = 3,
+  dSmooth = 3,
+): KDJPoint[] {
+  // 标准 KDJ(9,3,3)：RSV=(C-LLV)/(HHV-LLV)*100，初值 K=D=50，递推平滑，J=3K-2D（允许突破 0/100）。
+  if (candles.length < period) return []
+  const output: KDJPoint[] = []
+  let prevK = 50
+  let prevD = 50
+  for (let i = period - 1; i < candles.length; i++) {
+    let highest = -Infinity
+    let lowest = Infinity
+    for (let j = i - period + 1; j <= i; j++) {
+      if (candles[j].high > highest) highest = candles[j].high
+      if (candles[j].low < lowest) lowest = candles[j].low
+    }
+    const span = highest - lowest
+    const rsv = span > 0 ? ((candles[i].close - lowest) / span) * 100 : 50
+    const k = (prevK * (kSmooth - 1) + rsv) / kSmooth
+    const d = (prevD * (dSmooth - 1) + k) / dSmooth
+    const j = 3 * k - 2 * d
+    prevK = k
+    prevD = d
+    output.push({ time: candles[i].time, k, d, j })
+  }
+  return output
+}
+
+export function formatVolume(value?: number | null): string {
+  if (value == null || !Number.isFinite(value)) return '—'
+  const abs = Math.abs(value)
+  if (abs >= 1e9) return `${(value / 1e9).toFixed(2)}B`
+  if (abs >= 1e6) return `${(value / 1e6).toFixed(2)}M`
+  if (abs >= 1e3) return `${(value / 1e3).toFixed(1)}K`
+  return Math.round(value).toString()
+}

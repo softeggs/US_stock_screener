@@ -4,6 +4,7 @@ import { ChartCandlestick, Eye, EyeOff, Settings2, X } from 'lucide-react'
 import { fmt, sourceNames, timeZones, type Candle, type CandleSeries, type DefenseLineEvaluation, type Interval, type Settings, type TimeZoneMode } from '../api'
 import type { ChartOverlay } from '../rules/overlay'
 import { calcBOLL, calcDefenseLines, calcMACD, calcRSI, calcSMA, classifyDefenseLabel } from '../utils/indicators'
+import type { ChartSyncStore } from '../utils/chartSync'
 import { candleKey, incrementalStart } from '../utils/marketUpdates'
 
 const periods = [5, 10, 20, 60] as const
@@ -50,6 +51,7 @@ interface Props {
   onIndicatorsChange?: (items: string[]) => void;
   privacyMode?: boolean;
   onTogglePrivacy?: () => void;
+  syncStore?: ChartSyncStore;
   error: string;
 }
 
@@ -421,10 +423,11 @@ function sameRange(a: LogicalRange, b: LogicalRange) {
 }
 
 function useChartPane(ref: RefObject<HTMLDivElement>, visible: boolean, kind: PaneKind,
-  panes: Map<PaneKind, Pane>, hover: HoverStore) {
+  panes: Map<PaneKind, Pane>, hover: HoverStore, syncStore?: ChartSyncStore) {
   useLayoutEffect(() => {
     const node = ref.current
     if (!visible || !node) return
+    const sourceId = `main:${kind}`
     const chart = createChart(node, {
       width: Math.max(1, node.clientWidth), height: Math.max(1, node.clientHeight),
       layout: { fontSize: 11, attributionLogo: kind === 'price' },
@@ -440,10 +443,16 @@ function useChartPane(ref: RefObject<HTMLDivElement>, visible: boolean, kind: Pa
       pane.expectedRange = undefined
       if (!range || (expected && sameRange(range, expected))) return
       panes.forEach(other => { if (other !== pane) setRange(other, range) })
+      syncStore?.publishRange(sourceId, range)
     }
     const onCrosshair = (event: MouseEventParams) => {
-      if (typeof event.time === 'number') hover.move(event.time, event.point?.x, event.point?.y)
-      else hover.move(undefined, undefined, undefined)
+      if (typeof event.time === 'number') {
+        hover.move(event.time, event.point?.x, event.point?.y)
+        syncStore?.publishHover(sourceId, event.time)
+      } else {
+        hover.move(undefined, undefined, undefined)
+        syncStore?.publishHover(sourceId, undefined)
+      }
     }
     const onClick = (event: MouseEventParams) => {
       if (kind !== 'price') return
@@ -452,20 +461,26 @@ function useChartPane(ref: RefObject<HTMLDivElement>, visible: boolean, kind: Pa
     timeScale.subscribeVisibleLogicalRangeChange(onRange)
     chart.subscribeCrosshairMove(onCrosshair)
     chart.subscribeClick(onClick)
+    const unsubscribeSync = syncStore?.subscribeRange(event => {
+      if (event.source === sourceId) return
+      setRange(pane, event.range)
+    })
     const observer = new ResizeObserver(() => {
       if (node.clientWidth && node.clientHeight) chart.resize(node.clientWidth, node.clientHeight)
     })
     observer.observe(node)
     return () => {
       observer.disconnect()
+      unsubscribeSync?.()
       timeScale.unsubscribeVisibleLogicalRangeChange(onRange)
       chart.unsubscribeCrosshairMove(onCrosshair)
       chart.unsubscribeClick(onClick)
+      syncStore?.publishHover(sourceId, undefined)
       panes.delete(kind)
       chart.remove()
       hover.reset()
     }
-  }, [ref, visible, kind, panes, hover])
+  }, [ref, visible, kind, panes, hover, syncStore])
 }
 
 function setRange(pane: Pane, range: LogicalRange) {
@@ -489,8 +504,8 @@ function initialRange(length: number): LogicalRange {
   return { from: Math.max(0, length - 100), to: length + 2 } as LogicalRange
 }
 
-export default memo(function StockChart({ series, interval, setInterval, scheme, theme, timeZone = 'et', triggerPrice, costPrice, defenseEval, overlay, onClearOverlay, onIndicatorsChange, privacyMode = false, onTogglePrivacy, error }: Props) {
-  const [shown, setShown] = useState<ReadonlySet<Toggle>>(() => new Set(['MA5', 'MA20', '成交量', 'MACD']))
+export default memo(function StockChart({ series, interval, setInterval, scheme, theme, timeZone = 'et', triggerPrice, costPrice, defenseEval, overlay, onClearOverlay, onIndicatorsChange, privacyMode = false, onTogglePrivacy, syncStore, error }: Props) {
+  const [shown, setShown] = useState<ReadonlySet<Toggle>>(() => new Set(['MA5', 'MA20', '成交量']))
   const [overlayFocus, setOverlayFocus] = useState<OverlayFocusMode>(() => {
     try {
       const saved = localStorage.getItem('screener_chart_overlay_focus')
@@ -540,9 +555,9 @@ export default memo(function StockChart({ series, interval, setInterval, scheme,
   const visibleTrigger = candles.length && triggerPrice != null && Number.isFinite(triggerPrice) && lastClose > 0 && Math.abs(triggerPrice - lastClose) / lastClose <= 0.12 ? triggerPrice : null
   const visibleCost = candles.length && costPrice != null && Number.isFinite(costPrice) && costPrice > 0 ? costPrice : null
 
-  useChartPane(main, true, 'price', panes, hover)
-  useChartPane(macdPane, showMACD, 'macd', panes, hover)
-  useChartPane(rsiPane, showRSI, 'rsi', panes, hover)
+  useChartPane(main, true, 'price', panes, hover, syncStore)
+  useChartPane(macdPane, showMACD, 'macd', panes, hover, syncStore)
+  useChartPane(rsiPane, showRSI, 'rsi', panes, hover, syncStore)
 
   useLayoutEffect(() => {
     if (!main.current) return
@@ -564,7 +579,7 @@ export default memo(function StockChart({ series, interval, setInterval, scheme,
   useLayoutEffect(() => {
     const before = previous.current
     const sameKey = before?.key === key
-    if (!sameKey) hover.reset()
+    if (!sameKey) { hover.reset(); syncStore?.reset() }
     const newData = !before || before.candles !== candles || !sameKey
     const directionChanged = before?.scheme !== scheme
     const colors = scheme === 'us' ? { up: '#30d158', down: '#ff453a' } : { up: '#ff453a', down: '#30d158' }
@@ -609,13 +624,14 @@ export default memo(function StockChart({ series, interval, setInterval, scheme,
         target = { from: oldRange.from + shift, to: oldRange.to + shift } as LogicalRange
       }
       panes.forEach(pane => setRange(pane, target))
+      syncStore?.publishRange('main:price', target)
     }
     const activeOverlay = overlay && series && overlay.symbol === series.symbol && overlay.interval === interval ? overlay : null
     panes.get('price')?.bindings.get('price')?.setTrigger?.(visibleTrigger)
     panes.get('price')?.bindings.get('price')?.setCost?.(visibleCost)
     panes.get('price')?.bindings.get('price')?.setOverlay?.(activeOverlay, candles)
     previous.current = { key, candles, scheme }
-  }, [candles, costPrice, hover, interval, key, overlay, overlayFocus, panes, scheme, series, showMACD, showRSI, shown, source, theme, timeZone, triggerPrice, values])
+  }, [candles, costPrice, hover, interval, key, overlay, overlayFocus, panes, scheme, series, showMACD, showRSI, shown, source, syncStore, theme, timeZone, triggerPrice, values])
 
   useLayoutEffect(() => {
     const node = main.current

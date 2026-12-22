@@ -11,11 +11,13 @@ import { hitToOverlay, type ChartOverlay } from './rules/overlay'
 import { readSlowCache, writeSlowCache } from './utils/slowCache'
 import RuleAlertsPanel from './components/RuleAlertsPanel'
 import StockChart from './components/StockChart'
+import IndicatorCardsPanel from './components/IndicatorCardsPanel'
 import TradingWorkspace, { openHsbc } from './components/TradingWorkspace'
 import HsbcConnectionStatus from './components/HsbcConnectionStatus'
 import OrdersPanel from './components/OrdersPanel'
 import PendingOrdersCard from './components/PendingOrdersCard'
 import { chime, enableAudio } from './utils/audio'
+import { createChartSyncStore } from './utils/chartSync'
 import { candleKey, mergeCandles, mergeQuotes } from './utils/marketUpdates'
 import './terminal-motion.css'
 
@@ -78,7 +80,8 @@ export default function App() {
   const [quotes, setQuotes] = useState<Record<string, Quote>>({}), [selected, setSelected] = useState('AAPL')
   const [loadingQuoteSymbol, setLoadingQuoteSymbol] = useState<string | null>(null)
   const [interval, setInterval] = useState<Interval>('5m')
-  const [indicators, setIndicators] = useState<string[]>(['MA5', 'MA20', '成交量', 'MACD'])
+  const [indicators, setIndicators] = useState<string[]>(['MA5', 'MA20', '成交量'])
+  const [chartSync] = useState(createChartSyncStore)
   const [candleCache, setCandleCache] = useState<Record<string, CandleSeries>>({}), [chartError, setChartError] = useState<{ key: string; message: string }>()
   const [prediction, setPrediction] = useState<CrossPrediction | null>(null)
   const [defenseEval, setDefenseEval] = useState<DefenseLineEvaluation | null>(null)
@@ -566,7 +569,8 @@ export default function App() {
           </div>
           <div className="market min-w-0">
             <Snapshot quote={quote} loading={loadingQuoteSymbol === selected} symbol={selected} timeZone={settings.time_zone} prediction={prediction} />
-            <StockChart series={candleCache[key] ?? null} interval={interval} setInterval={setInterval} scheme={settings.color_scheme} theme={desktop ? desktopTheme : undefined} timeZone={settings.time_zone} triggerPrice={prediction && (prediction.signal_type === 'PRE_GOLDEN_CROSS' || prediction.signal_type === 'PRE_DEATH_CROSS') ? prediction.trigger_price : null} costPrice={!privacyMode && selectedPosition && selectedPosition.shares > 0 ? selectedPosition.avg_cost : null} defenseEval={defenseEval} overlay={activeOverlay} onClearOverlay={() => setActiveOverlay(null)} onIndicatorsChange={setIndicators} privacyMode={privacyMode} onTogglePrivacy={togglePrivacy} error={chartError?.key === key ? chartError.message : ''} />
+            <StockChart series={candleCache[key] ?? null} interval={interval} setInterval={setInterval} scheme={settings.color_scheme} theme={desktop ? desktopTheme : undefined} timeZone={settings.time_zone} triggerPrice={prediction && (prediction.signal_type === 'PRE_GOLDEN_CROSS' || prediction.signal_type === 'PRE_DEATH_CROSS') ? prediction.trigger_price : null} costPrice={!privacyMode && selectedPosition && selectedPosition.shares > 0 ? selectedPosition.avg_cost : null} defenseEval={defenseEval} overlay={activeOverlay} onClearOverlay={() => setActiveOverlay(null)} onIndicatorsChange={setIndicators} privacyMode={privacyMode} onTogglePrivacy={togglePrivacy} syncStore={chartSync} error={chartError?.key === key ? chartError.message : ''} />
+            <IndicatorCardsPanel series={candleCache[key] ?? null} interval={interval} scheme={settings.color_scheme} theme={desktop ? desktopTheme : undefined} timeZone={settings.time_zone} syncStore={chartSync} privacyMode={privacyMode} />
             <RuleAlertsPanel
               events={ruleEvents}
               ruleNames={ruleNames}
