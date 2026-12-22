@@ -9,6 +9,7 @@ from time import monotonic
 from typing import Any, Callable
 from uuid import UUID
 
+import anyio
 import httpx
 
 from fastapi import FastAPI, Header, HTTPException, Query, Response, WebSocket, WebSocketDisconnect
@@ -1146,7 +1147,9 @@ def create_app(
             publish_hsbc_status()
             for task in tasks:
                 task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
+            # 屏蔽外层 AnyIO 取消作用域，防止清理阶段二次取消导致 CancelledError 逃逸。
+            with anyio.CancelScope(shield=True):
+                await asyncio.gather(*tasks, return_exceptions=True)
 
     @app.websocket('/ws/hsbc-status')
     async def hsbc_status_socket(socket: WebSocket) -> None:
@@ -1177,7 +1180,9 @@ def create_app(
             hsbc_subscribers.discard(queue)
             for task in tasks:
                 task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
+            # 屏蔽外层 AnyIO 取消作用域，防止清理阶段二次取消导致 CancelledError 逃逸。
+            with anyio.CancelScope(shield=True):
+                await asyncio.gather(*tasks, return_exceptions=True)
 
     @app.websocket('/ws/quotes')
     async def quote_socket(socket: WebSocket) -> None:
@@ -1205,12 +1210,14 @@ def create_app(
         except (WebSocketDisconnect, OSError):
             pass
         finally:
-            for task in tasks:
-                task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
             subscribers.discard(queue)
             if not subscribers:
                 active.clear()
+            for task in tasks:
+                task.cancel()
+            # 屏蔽外层 AnyIO 取消作用域，防止清理阶段二次取消导致 CancelledError 逃逸。
+            with anyio.CancelScope(shield=True):
+                await asyncio.gather(*tasks, return_exceptions=True)
 
     return app
 
