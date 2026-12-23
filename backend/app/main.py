@@ -286,6 +286,10 @@ def create_app(
     def list_watch_rule_events(limit: int=Query(default=50,ge=1,le=200),rule_id: str|None=None) -> list[WatchRuleEvent]:
         return storage.watch_rule_events(limit,rule_id)
 
+    @app.get('/api/watch-rules/connors-exit-monitor')
+    async def get_connors_exit_monitor() -> dict[str, Any]:
+        return await screener_service.watch_rules.connors_exit_monitor()
+
     @app.put('/api/watch-rules/{rule_id}', response_model=WatchRuleItem)
     def update_watch_rule(rule_id: str, config: WatchRuleConfig) -> WatchRuleItem:
         try:

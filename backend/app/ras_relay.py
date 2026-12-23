@@ -167,6 +167,29 @@ def format_watch_rule_event(event: WatchRuleEvent, request_id: str, route: dict[
     pnl_pct = d.get('pnl_pct')
     if isinstance(pnl_pct, (int, float)) and not isinstance(pnl_pct, bool) and isfinite(pnl_pct):
         lines.append(f'参考波段收益：{pnl_pct:+.2f}%')
+    exit_profiles = d.get('exit_profiles')
+    if isinstance(exit_profiles, dict):
+        state_map = {'watching': '观察中', 'activated': '追踪中', 'triggered': '已触发'}
+        for key, fallback_label in (
+            ('prev_high', '震荡档(前高)'),
+            ('rsi70', '轮动档(RSI70)'),
+            ('trail5', '趋势档(追踪)'),
+        ):
+            prof = exit_profiles.get(key)
+            if not isinstance(prof, dict):
+                continue
+            st = state_map.get(str(prof.get('status', '')), str(prof.get('status', '观察中')))
+            rp = prof.get('ref_price')
+            tp = prof.get('trigger_price')
+            pnl = prof.get('est_pnl_pct')
+            parts = [f'{fallback_label}：{st}']
+            if prof.get('status') == 'triggered' and isinstance(tp, (int, float)) and not isinstance(tp, bool) and isfinite(tp):
+                parts.append(f'@{tp:g}')
+            elif isinstance(rp, (int, float)) and not isinstance(rp, bool) and isfinite(rp):
+                parts.append(f'参考 {rp:g}')
+            if isinstance(pnl, (int, float)) and not isinstance(pnl, bool) and isfinite(pnl):
+                parts.append(f'({pnl:+.2f}%)')
+            lines.append(' '.join(parts))
     gates: list[str] = []
     if d.get('daily_trend_checked') is True:
         gates.append('日线知行多头 ✓')

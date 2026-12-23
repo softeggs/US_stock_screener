@@ -11,7 +11,7 @@ from .base import (NY, WatchRuleBatchRow, WatchRuleBatchScanResult, WatchRuleCon
                    WatchRuleHandler, WatchRuleItem, WatchRuleScanResult, config_digest,
                    filter_completed_candles)
 from .boll_rsi_resonance.rule import BollRsiResonanceRule
-from .connors_rsi2_guarded.rule import ConnorsRsi2GuardedRule
+from .connors_rsi2_guarded.rule import ConnorsRsi2GuardedRule, Parameters as ConnorsParams, trace_virtual_exits
 from .custom_condition.rule import CustomConditionRule
 from .defense_lines.rule import DefenseLinesRule
 from .event_calendar.rule import EventCalendarRule
@@ -256,7 +256,66 @@ class WatchRuleEngine:
             if not cfg.enabled or config_digest(cfg) != digests.get(hit.rule_id):
                 continue
             event = WatchRuleEvent(hit=hit, triggered_at=now)
-            route = relay_route if (relay_route is not None and cfg.notify_ras) else None
+            # 若规则对三档离场监控单独关闭了 Ras 开关，仍落库供 GUI 面板展示但不外发手机通知。
+            exit_ras_allowed = not (
+                hit.details.get('signal_type') == 'exit_monitor'
+                and hit.details.get('exit_ras_notify') is False
+            )
+            route = relay_route if (relay_route is not None and cfg.notify_ras and exit_ras_allowed) else None
             if self.storage.record_watch_rule_event(event, cooldown_minutes=cfg.cooldown_minutes, relay_route=route):
                 events.append(event)
         return events
+
+    async def connors_exit_monitor(self) -> dict[str, object]:
+        """只读拉取 Connors RSI-2 三档并行离场追踪卡片（不落库、不发通知）。"""
+        rule_id = 'connors_rsi2_guarded'
+        cfg = self.config(rule_id)
+        p = ConnorsParams.model_validate(cfg.params)
+        settings = self.settings.load()
+        symbols = self.targets(cfg, None)
+        if not symbols:
+            return {'rule_enabled': cfg.enabled, 'notify_ras': cfg.notify_ras, 'exit_ras_notify': p.exit_ras_notify, 'items': []}
+
+        jobs = list(dict.fromkeys([*symbols, *(['QQQ'] if p.qqq_gate else [])]))
+        responses = dict(zip(
+            jobs,
+            await asyncio.gather(*(self.market.candles(sym, '1d', settings) for sym in jobs), return_exceptions=True),
+        ))
+        now = int(self.market.clock())
+
+        def _slice(sym: str) -> tuple[list[Candle] | None, str | None]:
+            raw = responses.get(sym)
+            if not isinstance(raw, CandleSeries):
+                return None, None
+            if raw.source != 'mock' and raw.observed_at_ts is None:
+                return None, None
+            return filter_completed_candles(raw.candles, '1d', now, raw.observed_at_ts), raw.source
+
+        benchmarks: dict[tuple[str, Interval], list[Candle]] = {}
+        if p.qqq_gate:
+            q_seq, _ = _slice('QQQ')
+            if q_seq:
+                benchmarks[('QQQ', '1d')] = q_seq
+
+        items: list[dict[str, object]] = []
+        for sym in symbols:
+            seq, src = _slice(sym)
+            if not seq or not src:
+                continue
+            mon = trace_virtual_exits(sym, seq, src, p, benchmarks=benchmarks or None)
+            if mon is None or not mon.get('is_active'):
+                continue
+            items.append(mon)
+
+        items.sort(key=lambda x: (
+            0 if x.get('just_triggered_legs') else 1,
+            0 if x.get('is_signal_bar') else 1,
+            str(x.get('signal_date', '')),
+            str(x.get('symbol', '')),
+        ), reverse=False)
+        return {
+            'rule_enabled': cfg.enabled,
+            'notify_ras': cfg.notify_ras,
+            'exit_ras_notify': p.exit_ras_notify,
+            'items': items,
+        }

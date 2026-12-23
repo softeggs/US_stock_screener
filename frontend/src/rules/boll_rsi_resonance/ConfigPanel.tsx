@@ -98,6 +98,10 @@ export default function ConfigPanel({ draft, change }: RuleConfigProps) {
   const emitExit = bool('emit_exit_signals', true)
   const requireDailyTrend = bool('require_daily_trend', true)
   const requireQqqBull = bool('require_qqq_bull', true)
+  const excludeNewLowBar = bool('exclude_new_low_bar', false)
+  const newLowLookback = num('new_low_lookback', 20)
+  const confirmBreakPrevHigh = bool('confirm_break_prev_high', false)
+  const macdCooldownDays = num('macd_pos_bear_cross_cooldown_days', 0)
 
   return (
     <div className="space-y-4">
@@ -211,6 +215,65 @@ export default function ConfigPanel({ draft, change }: RuleConfigProps) {
           <label className="grid gap-1 text-xs text-slate-300">
             <span>提示有效柱数</span>
             <input type="number" className="input !py-1.5 text-sm" min={1} max={12} step={1} value={num('max_bar_age_bars', 4)} onChange={e => patch('max_bar_age_bars', Number(e.target.value))} />
+          </label>
+        </div>
+      </section>
+
+      <section className="space-y-2.5 rounded-xl border border-white/[0.08] bg-black/20 p-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-medium text-slate-100">2.5 正向增强过滤开关（实证可选 · 默认全关）</h3>
+          <span className="text-xs text-slate-400">不影响第 3 节既有止损方案，开启前建议先试扫</span>
+        </div>
+        <div className="grid gap-2.5 sm:grid-cols-2">
+          <label className="flex items-start gap-2 rounded-lg border border-white/[0.06] bg-white/[0.02] p-2.5 text-xs text-slate-200">
+            <input
+              type="checkbox"
+              className="mt-0.5"
+              checked={excludeNewLowBar}
+              onChange={e => patch('exclude_new_low_bar', e.target.checked)}
+            />
+            <span>
+              <strong>剔除信号柱创前 N 柱新低</strong>
+              <span className="mt-0.5 block text-slate-400">过滤尚未止跌的接飞刀柱（实证 core13 PF 1.94→2.35）。</span>
+            </span>
+          </label>
+          <label className="grid gap-1 rounded-lg border border-white/[0.06] bg-white/[0.02] p-2.5 text-xs text-slate-300">
+            <span>新低回看柱数（N）</span>
+            <input
+              type="number"
+              className="input !py-1.5 text-sm"
+              min={5}
+              max={60}
+              step={1}
+              disabled={!excludeNewLowBar}
+              value={newLowLookback}
+              onChange={e => patch('new_low_lookback', Number(e.target.value))}
+            />
+          </label>
+          <label className="flex items-start gap-2 rounded-lg border border-white/[0.06] bg-white/[0.02] p-2.5 text-xs text-slate-200">
+            <input
+              type="checkbox"
+              className="mt-0.5"
+              checked={confirmBreakPrevHigh}
+              onChange={e => patch('confirm_break_prev_high', e.target.checked)}
+            />
+            <span>
+              <strong>次柱收盘破信号柱高点再确认</strong>
+              <span className="mt-0.5 block text-slate-400">仅多头二次确认，交易频次减半但更稳（实证 all25 PF 1.93）。</span>
+            </span>
+          </label>
+          <label className="grid gap-1 rounded-lg border border-white/[0.06] bg-white/[0.02] p-2.5 text-xs text-slate-300">
+            <span>日线 MACD(DIF&gt;0) 死叉禁开多（交易日）</span>
+            <input
+              type="number"
+              className="input !py-1.5 text-sm"
+              min={0}
+              max={20}
+              step={1}
+              value={macdCooldownDays}
+              onChange={e => patch('macd_pos_bear_cross_cooldown_days', Number(e.target.value))}
+            />
+            <span className="text-[10.5px] text-slate-400">0 为关闭；推荐观察值 5（严禁偷看当日未收盘日线）。</span>
           </label>
         </div>
       </section>

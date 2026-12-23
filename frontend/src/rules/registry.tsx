@@ -10,6 +10,7 @@ import maSqueezeBreakout from './ma_squeeze_breakout'
 import rsiMidlinePullback from './rsi_midline_pullback'
 import lowVolLeader from './low_vol_leader'
 import bollRsiResonance from './boll_rsi_resonance'
+import connorsRsi2Guarded from './connors_rsi2_guarded'
 
 export function GenericConfig({ item, draft, change }: RuleConfigProps) {
   return <div className="grid gap-3 sm:grid-cols-2">{item.definition.fields.map(field => {
@@ -53,5 +54,6 @@ const modules: Record<string, WatchRuleModule> = {
   rsi_midline_pullback: rsiMidlinePullback,
   low_vol_leader: lowVolLeader,
   boll_rsi_resonance: bollRsiResonance,
+  connors_rsi2_guarded: connorsRsi2Guarded,
 }
 export const ruleModule = (id: string) => modules[id] ?? fallback

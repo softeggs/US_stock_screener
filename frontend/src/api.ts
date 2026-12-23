@@ -370,6 +370,59 @@ export interface RuleReplayKlineResult {
   indicators: Record<string, Array<{ time: number; value: number }>>
 }
 
+export interface ConnorsExitLegProfile {
+  label: string
+  scene: string
+  color: string
+  status: 'watching' | 'activated' | 'triggered'
+  ref_price: number | null
+  dist_pct: number | null
+  trigger_date: string | null
+  trigger_time: number | null
+  trigger_price: number | null
+  est_pnl_pct: number | null
+  current_rsi2?: number | null
+  target_rsi2?: number
+  activated?: boolean
+  peak_high?: number | null
+  trail_drawdown_pct?: number
+}
+
+export interface ConnorsExitMonitorItem {
+  symbol: string
+  interval: '1d'
+  source: Source
+  signal_date: string
+  signal_time: number
+  signal_rsi2: number
+  as_of_date: string
+  closed_ts: number
+  entry_status: 'pending_next_open' | 'tracking'
+  virtual_entry_date: string | null
+  virtual_entry_price: number
+  current_price: number
+  current_rsi2: number | null
+  sma_trend_period: number
+  sma_trend: number
+  sma5: number | null
+  prev_high: number
+  bars_held: number
+  unrealized_pnl_pct: number
+  is_signal_bar: boolean
+  is_active: boolean
+  just_triggered_legs: string[]
+  exit_profiles: Record<string, ConnorsExitLegProfile>
+  overlay: Record<string, unknown>
+  disclaimer: string
+}
+
+export interface ConnorsExitMonitorResponse {
+  rule_enabled: boolean
+  notify_ras: boolean
+  exit_ras_notify: boolean
+  items: ConnorsExitMonitorItem[]
+}
+
 export async function api<T>(path: string, method = 'GET', body?: object, signal?: AbortSignal): Promise<T> {
   const response = await fetch(`/api${path}`, {
     method, signal, headers: body ? { 'Content-Type': 'application/json' } : undefined,

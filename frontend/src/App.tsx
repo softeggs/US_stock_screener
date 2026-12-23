@@ -10,6 +10,7 @@ import type { WatchRuleEvent, WatchRuleHit, WatchRuleItem } from './rules/types'
 import { hitToOverlay, type ChartOverlay } from './rules/overlay'
 import { readSlowCache, writeSlowCache } from './utils/slowCache'
 import RuleAlertsPanel from './components/RuleAlertsPanel'
+import ConnorsExitAlertPanel from './components/ConnorsExitAlertPanel'
 import StockChart from './components/StockChart'
 import IndicatorCardsPanel from './components/IndicatorCardsPanel'
 import TradingWorkspace, { openHsbc } from './components/TradingWorkspace'
@@ -583,6 +584,14 @@ export default function App() {
               onInspectHit={inspectRuleHit}
               onOpenRules={openRulesPage}
               onClearUnread={clearRuleUnread}
+            />
+            <ConnorsExitAlertPanel
+              selectedSymbol={selected}
+              privacyMode={privacyMode}
+              ruleEvents={ruleEvents}
+              onSelectSymbol={jumpToSymbol}
+              onInspectHit={inspectRuleHit}
+              onOpenRules={openRulesPage}
             />
             <OrdersPanel privacyMode={privacyMode} />
           </div>

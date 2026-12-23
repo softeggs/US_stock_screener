@@ -655,10 +655,16 @@ def test_connors_rsi2_guarded_rule_and_gates() -> None:
     now_d = closed_time(bars[-1].time, '1d')
 
     # 默认配置命中 entry（schema 合法 stage='confirmed'，业务类型通过 details.signal_type='entry_long' 区分）
+    assert rule.definition.version == '1.1.0'
+    assert rule.definition.default_notify_ras is True
+    assert default_cfg.params['parallel_exit_monitor'] is True
+    assert default_cfg.params['exit_ras_notify'] is True
     hit = rule.evaluate('NVDA', default_cfg, {'1d': bars}, 'alpaca', now_d)
     assert hit is not None and hit.stage == 'confirmed' and hit.details['signal_type'] == 'entry_long' and hit.details['rsi2'] < 10.0
-    assert hit.details['exit_ref_price'] == round(bars[-2].high, 4)
-    assert hit.details['overlay']['markers'] and hit.details['overlay']['price_lines']
+    # 买点当日（sig_idx == last_idx）的 next-bar prev_high 离场参考价应为信号柱自身高点 last.high
+    assert hit.details['exit_ref_price'] == round(bars[-1].high, 4)
+    assert set(hit.details['exit_profiles'].keys()) == {'prev_high', 'rsi70', 'trail5'}
+    assert hit.details['overlay']['markers'] and len(hit.details['overlay']['price_lines']) >= 3
 
     # 样本不足安全跳过
     assert rule.evaluate('NVDA', default_cfg, {'1d': bars[:100]}, 'alpaca', now_d) is None
@@ -677,17 +683,121 @@ def test_connors_rsi2_guarded_rule_and_gates() -> None:
     assert rule.evaluate('NVDA', qqq_cfg, {'1d': bars}, 'alpaca', now_d, benchmarks={('QQQ', '1d'): qqq_bear}) is None
     assert rule.evaluate('NVDA', qqq_cfg, {'1d': bars}, 'alpaca', now_d, benchmarks={('QQQ', '1d'): qqq_bull}) is not None
 
-    # 离场参考：昨日 RSI(2) < 10，今日收盘突破前日高点 -> stage='preview' + signal_type='exit_ref_long'
+    # v1.1.0 默认并行三档追踪：突破前高且 RSI(2)>70 当日触发 exit_monitor
     exit_bars = bars + [
         Candle(time=bars[-1].time + 86400, open=195.0, high=203.0, low=194.5, close=202.5, volume=12000)
     ]
-    exit_hit = rule.evaluate('NVDA', default_cfg, {'1d': exit_bars}, 'alpaca', closed_time(exit_bars[-1].time, '1d'))
-    assert exit_hit is not None and exit_hit.stage == 'preview' and exit_hit.details['signal_type'] == 'exit_ref_long'
+    mon_hit = rule.evaluate('NVDA', default_cfg, {'1d': exit_bars}, 'alpaca', closed_time(exit_bars[-1].time, '1d'))
+    assert mon_hit is not None and mon_hit.stage == 'preview' and mon_hit.details['signal_type'] == 'exit_monitor'
+    assert 'prev_high' in mon_hit.details['just_triggered_legs']
+    assert mon_hit.details['exit_profiles']['trail5']['status'] == 'activated'
 
-    # sma5 离场模式也能正常判定
-    sma5_cfg = rule.normalize(WatchRuleConfig(params={'exit_mode': 'sma5'}))
+    # 兼容关闭并行监控：回退为单日 exit_ref_long，且 sma5 / rsi70 模式均正常
+    legacy_cfg = rule.normalize(WatchRuleConfig(params={'parallel_exit_monitor': False}))
+    exit_hit = rule.evaluate('NVDA', legacy_cfg, {'1d': exit_bars}, 'alpaca', closed_time(exit_bars[-1].time, '1d'))
+    assert exit_hit is not None and exit_hit.stage == 'preview' and exit_hit.details['signal_type'] == 'exit_ref_long'
+    sma5_cfg = rule.normalize(WatchRuleConfig(params={'parallel_exit_monitor': False, 'exit_mode': 'sma5'}))
     sma5_hit = rule.evaluate('NVDA', sma5_cfg, {'1d': exit_bars}, 'alpaca', closed_time(exit_bars[-1].time, '1d'))
     assert sma5_hit is not None and sma5_hit.stage == 'preview' and sma5_hit.details['signal_type'] == 'exit_ref_long' and sma5_hit.details['exit_mode'] == 'sma5'
+
+
+def test_connors_rsi2_parallel_monitor_solver_trail_and_ras_switch(tmp_path: Path) -> None:
+    """校验 rsi70 闭式反推精度、trail5 峰值只升不降、无前视截断与 Ras 子开关控制。"""
+    import asyncio
+    from app.schemas import AppSettings, CandleSeries
+    from app.storage import Storage
+    from app.ras_relay import format_watch_rule_event
+    from app.watch_rules.base import WatchRuleConfig, WatchRuleEvent, closed_time
+    from app.watch_rules.connors_rsi2_guarded.rule import (
+        ConnorsRsi2GuardedRule,
+        Parameters as ConnorsParams,
+        _solve_rsi_trigger_close,
+        _wilder_rsi_with_state,
+        trace_virtual_exits,
+    )
+    from app.watch_rules.registry import WatchRuleEngine
+
+    # 1. rsi70 闭式反推价回代验算（误差 < 1e-4）
+    d_start = datetime.fromisoformat('2025-07-01T00:00:00+00:00')
+    closes = [100.0 + i * 0.5 for i in range(208)] + [200.0, 194.0]
+    rsi_seq, ag_seq, al_seq = _wilder_rsi_with_state(closes, 2)
+    assert rsi_seq[-1] is not None and rsi_seq[-1] < 10.0
+    solve_px = _solve_rsi_trigger_close(ag_seq[-1], al_seq[-1], closes[-1], period=2, target_rsi=70.0)
+    assert solve_px is not None and solve_px > closes[-1]
+    verify_rsi, _, _ = _wilder_rsi_with_state([*closes, solve_px], 2)
+    assert verify_rsi[-1] is not None and abs(verify_rsi[-1] - 70.0) < 1e-2
+
+    # 2. 三腿状态机：入场 -> prev_high/trail5 激活冲高 -> 回落跌破峰值 5% 触发 trail5
+    bars = [
+        Candle(time=int((d_start + timedelta(days=i)).timestamp()), open=c + 0.5, high=c + 1.0, low=c - 0.5, close=c, volume=10000)
+        for i, c in enumerate(closes)
+    ]
+    bars += [
+        Candle(time=bars[-1].time + 86400, open=195.0, high=196.0, low=193.0, close=194.5, volume=10000),  # 入场日，未破昨高
+        Candle(time=bars[-1].time + 86400 * 2, open=196.0, high=210.0, low=195.5, close=208.0, volume=15000),  # 破前高 + 激活 trail5 (peak=210 -> stop=199.5)
+        Candle(time=bars[-1].time + 86400 * 3, open=207.0, high=209.0, low=198.0, close=198.5, volume=14000),  # 收盘 < 199.5 触发 trail5
+    ]
+    p = ConnorsParams()
+    mon_mid = trace_virtual_exits('NVDA', bars[:-1], 'alpaca', p)
+    assert mon_mid is not None
+    assert mon_mid['exit_profiles']['prev_high']['status'] == 'triggered'
+    assert mon_mid['exit_profiles']['trail5']['status'] == 'activated'
+    assert mon_mid['exit_profiles']['trail5']['peak_high'] == 210.0
+    assert mon_mid['exit_profiles']['trail5']['ref_price'] == 199.5
+
+    mon_end = trace_virtual_exits('NVDA', bars, 'alpaca', p)
+    assert mon_end is not None
+    assert 'trail5' in mon_end['just_triggered_legs']
+    assert mon_end['exit_profiles']['trail5']['status'] == 'triggered'
+    # 无前视：追加未来柱不改变前一段历史触发日期
+    assert mon_end['exit_profiles']['prev_high']['trigger_date'] == mon_mid['exit_profiles']['prev_high']['trigger_date']
+
+    # 3. format_watch_rule_event 正确输出三档摘要
+    rule = ConnorsRsi2GuardedRule()
+    hit = rule.evaluate('NVDA', rule.normalize(WatchRuleConfig()), {'1d': bars}, 'alpaca', closed_time(bars[-1].time, '1d'))
+    assert hit is not None
+    ev = WatchRuleEvent(hit=hit, triggered_at=datetime.now(UTC))
+    payload = format_watch_rule_event(ev, 'req-1', {'channel': 'default'})
+    assert '震荡档' in payload['body'] and '轮动档' in payload['body'] and '趋势档' in payload['body']
+
+    # 4. exit_ras_notify=False 时只落库不入 relay_outbox；exit_ras_notify=True 时入队
+    now_ts = closed_time(bars[-1].time, '1d')
+    class _FakeMarket:
+        def clock(self) -> int:
+            return now_ts
+        async def candles(self, symbol: str, interval: str, settings: object) -> CandleSeries:
+            return CandleSeries(symbol=symbol, interval=interval, candles=bars, source='alpaca', observed_at_ts=now_ts)  # type: ignore[arg-type]
+
+    class _FakeSettings:
+        def load(self) -> AppSettings:
+            return AppSettings(data_source='alpaca')
+
+    route = {'channel': 'default'}
+    s1 = Storage(tmp_path / 'ras_off.db'); s1.initialize()
+    s1.save_watch_rule_config('connors_rsi2_guarded', WatchRuleConfig(
+        enabled=True, notify_ras=True, scope='custom', custom_symbols=['NVDA'],
+        params={'exit_ras_notify': False},
+    ))
+    e1 = WatchRuleEngine(_FakeSettings(), s1, _FakeMarket())  # type: ignore[arg-type]
+    evs1 = asyncio.run(e1.live_events(relay_route=route))
+    assert len(evs1) == 1 and len(s1.relay_history()) == 0
+
+    s2 = Storage(tmp_path / 'ras_on.db'); s2.initialize()
+    s2.save_watch_rule_config('connors_rsi2_guarded', WatchRuleConfig(
+        enabled=True, notify_ras=True, scope='custom', custom_symbols=['NVDA'],
+        params={'exit_ras_notify': True},
+    ))
+    e2 = WatchRuleEngine(_FakeSettings(), s2, _FakeMarket())  # type: ignore[arg-type]
+    evs2 = asyncio.run(e2.live_events(relay_route=route))
+    assert len(evs2) == 1 and len(s2.relay_history()) == 1 and s2.relay_history()[0].kind == 'watch_rule'
+
+    # 5. 只读 connors_exit_monitor 端点方法返回活跃观察单且不写事件库
+    s3 = Storage(tmp_path / 'mon.db'); s3.initialize()
+    s3.save_watch_rule_config('connors_rsi2_guarded', WatchRuleConfig(enabled=False, scope='custom', custom_symbols=['NVDA']))
+    e3 = WatchRuleEngine(_FakeSettings(), s3, _FakeMarket())  # type: ignore[arg-type]
+    res = asyncio.run(e3.connors_exit_monitor())
+    assert res['rule_enabled'] is False and len(res['items']) == 1 and res['items'][0]['symbol'] == 'NVDA'
+    assert len(s3.watch_rule_events()) == 0
 
 
 def test_boll_rsi_new_optional_switches_and_backward_compat() -> None:

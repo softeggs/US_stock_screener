@@ -1,6 +1,6 @@
 # 看盘规则全景归档与吸收清单（Catalog）
 
-> **维护状态**：基线归档（2026-12-22）  
+> **维护状态**：v1.1.0 更新（2026-12-23）  
 > **关联注册表**：[registry.py](file:///Users/shuangjiaolasi/Code/US_stock_screener/backend/app/watch_rules/registry.py)  
 > **协议基类**：[base.py](file:///Users/shuangjiaolasi/Code/US_stock_screener/backend/app/watch_rules/base.py)
 
@@ -38,7 +38,7 @@
 | 9 | `volume_surge` | 放量异动观察 | `1.0.0` | 辅助异动 | `1h`（可 `15m/1d`） | 关 / 关 | `20` 柱均量、量比 `2`、上行且变动 `≥1%`、有效 `2` 柱 | overlay 箭头、价格线 | **辅助工具** |
 | 10 | `custom_condition` | 自定义条件组合 | `1.0.0` | 通用组合 | `1d` | 关 / 关 | `AND`、`1–6` 个白名单条件、有效 `3` 柱（禁 `eval`） | 观察提示 | **辅助工具** |
 | 11 | `event_calendar` | 关键日历提醒 | `1.0.0` | 事件提醒 | 无周期依赖 | 关 / 关 | 手工事件列表（默认空）、提前 `3` 自然日（`0–30`） | 日历提醒 | **辅助工具**（非自动同步 FOMC） |
-| 12 | `connors_rsi2_guarded` *(本轮新增)* | Connors RSI-2 均值回归 | `1.0.0` | 日线均值回归（仅多） | `1d` | 关 / 关 | `close > SMA(200)` + Wilder `RSI(2) < 10.0`（可选 `5.0`）、`exit_mode="prev_high"`、`require_zhixing_bull=False`、`qqq_gate=False`、不挂紧止损 | `stage='confirmed'`(`entry_long`) / `stage='preview'`(`exit_ref_long`)、`SMA200`/`prev_high` overlay | **观察待启**（已完成回放验证） |
+| 12 | `connors_rsi2_guarded` *(本轮升级)* | Connors RSI-2 均值回归 | `1.1.0` | 日线均值回归（仅多） | `1d` | 关 / **`notify_ras=True`** | `close > SMA(200)` + Wilder `RSI(2) < 10.0`（可选 `5.0`）、`parallel_exit_monitor=True`（并行追踪 🟡 `prev_high` / 🟠 `rsi70` / 🟢 `trail5`）、`exit_ras_notify=True`、`require_zhixing_bull=False`、`qqq_gate=False`、不挂紧止损 | `stage='confirmed'`(`entry_long`) / `stage='preview'`(`exit_monitor`)、独立提醒窗口 `ConnorsExitAlertPanel`（默认折叠、有消息展开）、三色 `overlay`、Ras 推送 | **观察待启**（已接 GUI 独立窗口与三档追踪） |
 
 > 另：手动价格预警（`storage.py:alerts`）独立于 `WatchRuleEngine`，支持 `above ≥ / below ≤` 一次触发与手动重置。
 
@@ -55,7 +55,9 @@
 - **核心默认参数**：
   - `sma_trend_period = 200`（范围 `50–250`）
   - `rsi_threshold = 10.0`（范围 `1.0–30.0`，严格抗熊可选 `5.0`，必须用 Wilder RMA `alpha=1/2`）
-  - `exit_mode = "prev_high"`（可选 `"sma5"`，次日开盘离场）
+  - **`exit_mode = "prev_high"`**（主展示参考，可选 `"sma5"` / `"rsi70"` / `"trail5"`）
+  - **`parallel_exit_monitor = True`**（v1.1.0：单一规则载体并行追踪三档离场参考——🟡 震荡档 `prev_high` / 🟠 轮动档 `rsi70`（含闭式反推临界价）/ 🟢 趋势档 `trail5`（峰值只升不降）；GUI 独立窗口 `ConnorsExitAlertPanel` 默认折叠、有消息自动展开）
+  - **`default_notify_ras = True` & `exit_ras_notify = True`**（Ras 提醒作为开关，本阶段默认开启；仅在买点日或任意退出腿当日首次变为 `triggered` 时允许外发，避免重复轰炸）
   - `require_zhixing_bull = False`（开启时复用 `defense_lines.py` 纯函数）
   - `qqq_gate = False`（默认关；若手动开启则必须 Fail-Closed）
   - **推荐组合层风控（非单票规则内紧止损）**：`max_new_per_day = 1` + 同日按 `RSI(2)` 升序（超卖最极端优先）+ 与 `BOLL+RSI` 固定 **`2+2` 分槽**。
