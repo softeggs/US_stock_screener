@@ -1,0 +1,22 @@
+{
+  "ruleId": "engulfing_boundary",
+  "version": 3,
+  "mode": "retest",
+  "entry": "日线看涨吞没（前日阴线，当日 open<=前日 close 且 close>=前日 open，实体吞没）；趋势背景：60日收益<-10% 或收盘<MA50；量比=当日量/前20日均量>=1.2（IEX口径）。先收盘突破吞没阳线最高点，之后10个交易日内回踩（low<=最高点*1.02）且收盘仍在最高点上方，确认后次交易日10:00 ET首根RTH 1h开盘成交；收盘跌破吞没低点作废。",
+  "exit": "三参数追踪：硬止损 max(entry*0.97, 吞没低点)，浮盈6%激活后保留最高浮盈70%，最长90根1h；跳空按开盘成交。",
+  "position": "等权4槽，单票不重叠，成本20bp双边。",
+  "guard": "看跌吞没护栏 annotate（只标注，不自动减仓/离场）。",
+  "params": {
+    "engulfMode": "retest",
+    "engulfVolRatioMin": 1.2,
+    "engulfTrendRet60MaxPct": -10,
+    "retestWindowDays": 10,
+    "retestTolerancePct": 2,
+    "stopPct": 3,
+    "targetPct": 6,
+    "retainProfitPct": 70,
+    "maxHoldBars": 90,
+    "maxSlots": 4,
+    "feeBps": 20
+  }
+}

@@ -1,0 +1,152 @@
+{
+  "generated_at": "2026-12-31",
+  "source": "Muse 美股工具 Space rule registry",
+  "dataset": {
+    "source": "Alpaca Market Data",
+    "feed": "iex",
+    "rows": 281897,
+    "coverage": "2022-01-03..2026-12-30",
+    "sha256": "f8050eb6dddb13c47bcc6260da1797d2266ff4492ce71f84cce93aff6615f60e"
+  },
+  "rules": [
+    {
+      "rule_id": "boll_rsi_resonance",
+      "name": "BOLL+RSI 共振",
+      "current_version": 1,
+      "status": "solidified",
+      "latest_verdict": "insufficient_data",
+      "spec_hash": "47980777e7b142f98c785a37c06e49b783f046b30ea9b976e0763fde9a88a515",
+      "space_status": "replay_implemented"
+    },
+    {
+      "rule_id": "platform_breakout",
+      "name": "平台整理突破",
+      "current_version": 1,
+      "status": "solidified",
+      "latest_verdict": "fail",
+      "spec_hash": "2670bfce0607355d3c3412cb9eafa96ffb7f65a3629fb1831588063e98943ef7",
+      "space_status": "replay_implemented"
+    },
+    {
+      "rule_id": "two_plus_two",
+      "name": "2+2 组合基线",
+      "current_version": 1,
+      "status": "solidified",
+      "latest_verdict": "insufficient_data",
+      "spec_hash": "780892500f2d5f665a8fb1fbfeba7b098c97c3756f08ead45ddfd4f2f7839109",
+      "space_status": "replay_implemented"
+    },
+    {
+      "rule_id": "defense_lines",
+      "name": "知行双线",
+      "current_version": 1,
+      "status": "candidate",
+      "latest_verdict": null,
+      "spec_hash": "94a3ac8ac0bbfc4aa93d9f0b7fbd0784ac47255a332191c3a9a4f60fc87d3375",
+      "space_status": "replay_implemented"
+    },
+    {
+      "rule_id": "event_calendar",
+      "name": "关键日历提醒",
+      "current_version": 1,
+      "status": "candidate",
+      "latest_verdict": null,
+      "spec_hash": "ed4c6a171f086f5facaf0ecbbf31361cbf841ef35ab5de3779e4d8ccd556fb27",
+      "space_status": "not_implemented_in_replay"
+    },
+    {
+      "rule_id": "three_elements",
+      "name": "入场三要素",
+      "current_version": 1,
+      "status": "candidate",
+      "latest_verdict": null,
+      "spec_hash": "753ce12de07bfea2b0fe189b0d0dc989f640754d94cab289d269757beeb1674c",
+      "space_status": "project_only"
+    },
+    {
+      "rule_id": "ma_cross",
+      "name": "均线交叉预判",
+      "current_version": 1,
+      "status": "candidate",
+      "latest_verdict": null,
+      "spec_hash": "05276337504a186933701ece1c9ddbbee2227fa598613776d5cd9bf9fc215f71",
+      "space_status": "scan_only"
+    },
+    {
+      "rule_id": "custom_condition",
+      "name": "自定义条件组合",
+      "current_version": 1,
+      "status": "candidate",
+      "latest_verdict": null,
+      "spec_hash": "5c84ce8f57b3f1fa0153373baeab9f9ff03afe0befc2421ce35e716a26de7a8c",
+      "space_status": "project_only"
+    },
+    {
+      "rule_id": "volume_surge",
+      "name": "放量异动观察",
+      "current_version": 1,
+      "status": "candidate",
+      "latest_verdict": null,
+      "spec_hash": "03f5fe82f23e50890cc3cfa6fddb037101274f117a59523fd8f000d864788e1b",
+      "space_status": "scan_only"
+    },
+    {
+      "rule_id": "ma_squeeze_breakout",
+      "name": "均线粘合突破",
+      "current_version": 1,
+      "status": "candidate",
+      "latest_verdict": null,
+      "spec_hash": "3ff7c7f45ec497096c8d2ee3747a459aeca8689119dfa3eccf57c09edb4d630f",
+      "space_status": "project_only"
+    },
+    {
+      "rule_id": "rsi_midline_pullback",
+      "name": "RSI 中轴回踩",
+      "current_version": 1,
+      "status": "candidate",
+      "latest_verdict": null,
+      "spec_hash": "531cfb3dab23d29e4be107c73a567b2ed55e36ea9fe9f4cfbcd9cbbf21009743",
+      "space_status": "scan_only"
+    },
+    {
+      "rule_id": "low_vol_leader",
+      "name": "低波动趋势龙头",
+      "current_version": 1,
+      "status": "candidate",
+      "latest_verdict": null,
+      "spec_hash": "52d982bf276548eba5225f0c18c47257ff6c9f1e8d9315099c912e944904f27e",
+      "space_status": "scan_only"
+    },
+    {
+      "rule_id": "connors_rsi2_guarded",
+      "name": "Connors RSI-2 均值回归",
+      "current_version": 1,
+      "status": "candidate",
+      "latest_verdict": null,
+      "spec_hash": "28cdf7ee2786a1b9c44fd31803251fe12fbcf30bec0ba05a3e433bac1ec91c38",
+      "space_status": "project_only"
+    },
+    {
+      "rule_id": "macd_divergence_boundary",
+      "name": "MACD背离 + 关键高低点确认",
+      "current_version": 1,
+      "status": "candidate",
+      "latest_verdict": null,
+      "spec_hash": "eb159fe92a8b3e65e56ebd65775c8cf3c5b22c8b5e57096a133f4654a56a0f82",
+      "space_status": "not_implemented_in_replay"
+    },
+    {
+      "rule_id": "engulfing_boundary",
+      "name": "吞没形态 + 突破回踩确认",
+      "current_version": 3,
+      "status": "candidate",
+      "latest_verdict": "insufficient_data",
+      "spec_hash": "03e6c636b54c9565dd96d89e5751383c55f83a5516256429782aa18b162f2a7a",
+      "space_status": "replay_implemented"
+    }
+  ],
+  "notes": [
+    "platform_breakout is preset solidified as an existing project rule but failed out-of-sample validation (validation PF 0.79, -3.75%); status semantics need review.",
+    "engulfing_boundary v3 retest: all25 validation 17 trades PF 2.86/+11.86%, insufficient sample, stays candidate."
+  ]
+}
