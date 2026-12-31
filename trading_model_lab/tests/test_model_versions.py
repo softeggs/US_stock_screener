@@ -60,3 +60,21 @@ def test_s5_rule_baseline_matches_v2_exit_profile(tmp_path: Path) -> None:
     assert len(baseline.feature_names) == 34
     assert baseline.feature_names == FEATURE_NAMES
     assert baseline.exit_profile == v2.exit_profile
+
+
+def test_repo_manifest_weights_fallback_when_local_weights_missing(tmp_path: Path) -> None:
+    """其他设备 clone 后即使本机 registry/weights 为空，也能直接加载仓库内归档的轻量权重。"""
+    empty_weights = tmp_path / 'empty_weights'
+    empty_weights.mkdir()
+    empty_shared = tmp_path / 'empty_shared'
+    empty_shared.mkdir()
+    registry = ModelRegistry(shared_manifests_dir=empty_shared, weights_dir=empty_weights)
+    for version in (
+        'v0.1.0-lgbm-tech-v1',
+        'v0.2.0-lgbm-tech-oos',
+        'v0.2.1-lgbm-core-oos',
+        'v0.3.0-lgbm-s5-oos',
+        'v0.4.0-lgbm-lightweight-3p-oos',
+    ):
+        model = registry.load_model(version)
+        assert model.version == version

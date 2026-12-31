@@ -25,4 +25,5 @@ dist/
 *.sqlite-shm
 *.parquet
 model.txt
+!model_manifests/*/model.txt
 

@@ -12,6 +12,7 @@ from .config import (
     get_repo_manifests_dir,
     get_shared_manifests_dir,
     get_weights_dir,
+    resolve_weight_path,
 )
 from .features import FEATURE_NAMES
 from .models import BaseDecisionModel, LightGBMMetaModel, RuleOnlyBaselineModel
@@ -172,6 +173,11 @@ class ModelRegistry:
             return RuleOnlyBaselineModel(manifest)
         if manifest.model_type == 'lightgbm_meta':
             weight_name = manifest.weight_filename or 'model.txt'
-            weight_path = self.weights_dir / manifest.version / weight_name
+            weight_path = resolve_weight_path(
+                manifest.version,
+                weight_name,
+                weights_dir=self.weights_dir,
+                repo_manifests_dir=self.repo_manifests_dir,
+            )
             return LightGBMMetaModel(manifest, weight_path)
         raise NotImplementedError(f'当前 V1 暂不支持的模型类型: {manifest.model_type}')

@@ -26,7 +26,7 @@
 | `manifests/<version>/` | 共享清单镜像。 |
 | `simulation_ledger.sqlite` | 回测和模拟账本，与汇丰仓位、订单隔离。 |
 
-归档时用 `v0.x.y` 加可读方案后缀，并将 `manifest.json`、`params.json`、`eval_summary.json` 保存到仓库和共享镜像。**不覆盖旧权重，不自动切换默认模型。** 不将新增 `.duckdb`、`.sqlite`、`model.txt`、`.parquet` 或本机配置、凭证入 Git。
+归档时用 `v0.x.y` 加可读方案后缀，并将 `manifest.json`、`params.json`、`eval_summary.json` 保存到仓库和共享镜像。已归档的轻量 LightGBM 文本权重（`model_manifests/*/model.txt`，约 70 KB）已随仓库追踪，其他设备 clone 后缺失本机 `registry/weights/` 时会自动回退读取仓库权重（本机 `registry/weights/` 仍优先）。**不覆盖旧权重，不自动切换默认模型。** 不将新增 `.duckdb`、`.sqlite`、`.parquet` 或仓库外散落的 `model.txt`、本机配置、凭证入 Git。
 
 ## 同步与训练
 

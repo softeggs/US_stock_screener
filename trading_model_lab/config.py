@@ -97,6 +97,22 @@ def get_repo_manifests_dir() -> Path:
     return path
 
 
+def resolve_weight_path(
+    version: str,
+    weight_filename: str = 'model.txt',
+    weights_dir: Path | None = None,
+    repo_manifests_dir: Path | None = None,
+) -> Path:
+    """解析模型权重文件路径：优先读取本机 registry/weights，缺失时回退至仓库内 model_manifests。"""
+    primary = (weights_dir or get_weights_dir()) / version / weight_filename
+    if primary.is_file():
+        return primary
+    repo_candidate = (repo_manifests_dir or get_repo_manifests_dir()) / version / weight_filename
+    if repo_candidate.is_file():
+        return repo_candidate
+    return primary
+
+
 def symbol_to_sector(symbol: str) -> str | None:
     """查找标的代码所属的科技子赛道，非个股池标的白名单外返回 None。"""
     upper = symbol.strip().upper()

@@ -38,6 +38,7 @@ from trading_model_lab.config import (  # noqa: E402
     SECTOR_LABELS_CN,
     SECTOR_UNIVERSE,
     get_weights_dir,
+    resolve_weight_path,
     symbol_to_sector,
 )
 from trading_model_lab.data_providers import is_us_regular_hours  # noqa: E402
@@ -227,7 +228,7 @@ class QuantService:
     def _model_fingerprint(self, model_version: str) -> str:
         manifest = self.registry.get_manifest(model_version)
         if manifest and manifest.weight_filename:
-            digest = file_sha256(get_weights_dir() / model_version / manifest.weight_filename)
+            digest = file_sha256(resolve_weight_path(model_version, manifest.weight_filename))
             if digest:
                 return digest
         return f'rule:{model_version}'

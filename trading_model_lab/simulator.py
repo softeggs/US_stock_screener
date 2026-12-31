@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Sequence
 from uuid import uuid4
 
-from .config import BENCHMARK_SYMBOLS, MACRO_REGIME_SYMBOLS, Interval, get_weights_dir, symbol_to_sector
+from .config import BENCHMARK_SYMBOLS, MACRO_REGIME_SYMBOLS, Interval, resolve_weight_path, symbol_to_sector
 from .evidence import audit_causality, bars_digest, build_backtest_evidence, file_sha256
 from .features import extract_features, window_return_pct
 from .indicators import calc_sma, calc_yellow_line
@@ -504,7 +504,7 @@ class PureBacktestSimulator:
         )
         run_id = f'run-{uuid4().hex[:12]}'
         weight_path = (
-            get_weights_dir() / model.version / model.manifest.weight_filename
+            resolve_weight_path(model.version, model.manifest.weight_filename)
             if model.manifest.weight_filename
             else None
         )
