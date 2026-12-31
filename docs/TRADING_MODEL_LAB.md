@@ -92,7 +92,58 @@ V0.3-A 未进入本轮历史留出回测，V0.3-B 尚未实现；这不影响早
 ## 本地测试
 
 ```sh
-../US_stock_screener/backend/.venv/bin/python -m pytest -v trading_model_lab/tests
+./backend/.venv/bin/python -m pytest -v trading_model_lab/tests
 ```
 
-使用隔离路径与固定时序样本验证，不向共享账本写入、不运行实盘。涉及主线展示或 MCP 契约的改动，还需按[主线 README](../US_stock_screener/README.md#常用测试与构建命令)回归看盘接口和构建。
+使用隔离路径与固定时序样本验证，不向共享账本写入、不运行实盘。涉及主线展示或 MCP 契约的改动，还需按[主线 README](../README.md#常用测试与构建命令)回归看盘接口和构建。
+
+## 行情数仓快照导出与校验（跨端 / Muse 同步）
+
+> [!WARNING]
+> **只导出行情数仓 `market_warehouse.duckdb`**，严禁打包 `backend/data/screener.db`（含个人汇丰会话日志、持仓与告警）或 `settings.json`。也不要直接将 `.duckdb` 提交进 Git（超过 GitHub 100 MB 单文件限制），或让多台设备挂载网络盘同时写入同一个 DuckDB 文件。
+
+### 1. macOS 导出压缩包与 SHA-256（建议先关闭正在运行的后端/回放）
+
+```sh
+SNAP_DATE=$(date +%Y%m%d)
+SRC="$HOME/.us_stock_screener/registry/market_warehouse.duckdb"
+OUT_DIR="$HOME/Downloads/us_stock_warehouse_export"
+mkdir -p "$OUT_DIR"
+
+# 若存在 WAL 日志，先确保没有进程占用并做只读校验后复制打包
+test ! -f "${SRC}.wal" || { echo "检测到 .wal 文件，请先停止占用 DuckDB 的进程"; exit 1; }
+gzip -c "$SRC" > "$OUT_DIR/market_warehouse-${SNAP_DATE}.duckdb.gz"
+shasum -a 256 "$SRC" "$OUT_DIR/market_warehouse-${SNAP_DATE}.duckdb.gz" > "$OUT_DIR/SHA256SUMS-${SNAP_DATE}.txt"
+cat "$OUT_DIR/SHA256SUMS-${SNAP_DATE}.txt"
+```
+
+可将生成的 `.duckdb.gz` 与 `SHA256SUMS-*.txt` 上传至 **GitHub Release 附件**（单文件上限 2 GB，不污染 Git 历史）或群晖 NAS 共享目录，供 Windows 端 / Muse 对账使用。
+
+### 2. macOS / Linux 解压导入并校验
+
+```sh
+SNAP_DATE=20261231
+DEST_DIR="$HOME/.us_stock_screener/registry"
+mkdir -p "$DEST_DIR"
+gzip -dc "market_warehouse-${SNAP_DATE}.duckdb.gz" > "$DEST_DIR/market_warehouse.duckdb"
+shasum -a 256 "$DEST_DIR/market_warehouse.duckdb"   # 与 SHA256SUMS 中原始 .duckdb 哈希对比
+```
+
+### 3. Windows PowerShell 校验（解压后对比哈希）
+
+```powershell
+# 使用 7-Zip 或 tar 解压到 $env:USERPROFILE\.us_stock_screener\registry\market_warehouse.duckdb 后执行：
+Get-FileHash "$env:USERPROFILE\.us_stock_screener\registry\market_warehouse.duckdb" -Algorithm SHA256
+```
+
+### 4. 可选：为 Muse 轻量验证导出单个 DuckDB 校验摘要
+
+```sh
+./backend/.venv/bin/python -c "
+import duckdb, pathlib
+p = pathlib.Path.home() / '.us_stock_screener/registry/market_warehouse.duckdb'
+con = duckdb.connect(str(p), read_only=True)
+print('tables:', con.execute('SHOW TABLES').fetchall())
+con.close()
+"
+```
