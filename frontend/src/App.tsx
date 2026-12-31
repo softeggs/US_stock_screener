@@ -11,6 +11,7 @@ import { hitToOverlay, type ChartOverlay } from './rules/overlay'
 import { readSlowCache, writeSlowCache } from './utils/slowCache'
 import RuleAlertsPanel from './components/RuleAlertsPanel'
 import ConnorsExitAlertPanel from './components/ConnorsExitAlertPanel'
+import MarketVerdictBar from './components/MarketVerdictBar'
 import StockChart from './components/StockChart'
 import IndicatorCardsPanel from './components/IndicatorCardsPanel'
 import TradingWorkspace, { openHsbc } from './components/TradingWorkspace'
@@ -439,6 +440,7 @@ export default function App() {
   }, [notify])
   const clearRuleUnread = useCallback(() => setRuleAlertHits([]), [])
   const openRulesPage = useCallback(() => setActivePage('rules'), [])
+  const openStrategyPage = useCallback(() => setActivePage('strategy'), [])
   const inspectRuleHit = useCallback((hit: WatchRuleHit) => {
     setSelected(hit.symbol)
     setInterval(hit.interval)
@@ -569,6 +571,16 @@ export default function App() {
             <div className="sidebar-alerts"><AlertsPanel key={selected} symbol={selected} alerts={selectedAlerts} add={addAlert} reset={resetAlert} remove={removeAlert} /></div>
           </div>
           <div className="market min-w-0">
+            <MarketVerdictBar
+              symbol={selected}
+              ruleEvents={ruleEvents}
+              ruleNames={ruleNames}
+              prediction={prediction}
+              defenseEval={defenseEval}
+              onOpenStrategy={openStrategyPage}
+              onOpenRules={openRulesPage}
+              onInspectHit={inspectRuleHit}
+            />
             <Snapshot quote={quote} loading={loadingQuoteSymbol === selected} symbol={selected} timeZone={settings.time_zone} prediction={prediction} />
             <StockChart series={candleCache[key] ?? null} interval={interval} setInterval={setInterval} scheme={settings.color_scheme} theme={desktop ? desktopTheme : undefined} timeZone={settings.time_zone} triggerPrice={prediction && (prediction.signal_type === 'PRE_GOLDEN_CROSS' || prediction.signal_type === 'PRE_DEATH_CROSS') ? prediction.trigger_price : null} costPrice={!privacyMode && selectedPosition && selectedPosition.shares > 0 ? selectedPosition.avg_cost : null} defenseEval={defenseEval} overlay={activeOverlay} onClearOverlay={() => setActiveOverlay(null)} onIndicatorsChange={setIndicators} privacyMode={privacyMode} onTogglePrivacy={togglePrivacy} syncStore={chartSync} error={chartError?.key === key ? chartError.message : ''} />
             <IndicatorCardsPanel series={candleCache[key] ?? null} interval={interval} scheme={settings.color_scheme} theme={desktop ? desktopTheme : undefined} timeZone={settings.time_zone} syncStore={chartSync} privacyMode={privacyMode} />

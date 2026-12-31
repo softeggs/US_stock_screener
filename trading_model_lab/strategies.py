@@ -650,7 +650,8 @@ def evaluate_s6_boll_rsi_plan_b(ctx: StrategyContext) -> CandidateSignal | None:
     """S6：方案 2+ 轻量级 BOLL(20,2)+RSI(14) 方案 B（1h 顺日线多头抄底）。"""
     if not ctx.regime.allow_new_longs:
         return None
-    if ctx.qqq_bull_ma50 is False:
+    # 与主仓 watch_rules 保持一致：QQQ 基准缺失时严格 Fail-Closed，避免数据缺口误放行开多
+    if ctx.qqq_bull_ma50 is not True:
         return None
     if not is_daily_bull_trend(ctx.bars_1d):
         return None
@@ -734,7 +735,8 @@ def evaluate_s7_platform_breakout(ctx: StrategyContext) -> CandidateSignal | Non
     """S7：方案 2+ 轻量级日线平台整理突破（非日线周期仅在当日首柱检验前一日收盘）。"""
     if not ctx.regime.allow_new_longs:
         return None
-    if ctx.qqq_bull_ma50 is False:
+    # 与主仓 watch_rules 保持一致：QQQ 基准缺失时严格 Fail-Closed，避免数据缺口误放行开多
+    if ctx.qqq_bull_ma50 is not True:
         return None
 
     # 非日线执行周期仅在当日第一根执行柱触发，防止盘中重复触发前一日突破信号

@@ -242,6 +242,19 @@ def test_s6_boll_rsi_plan_b_signal_and_gates() -> None:
     )
     assert evaluate_s6_boll_rsi_plan_b(ctx_blocked) is None
 
+    # QQQ 门控数据缺失时也必须 Fail-Closed 拦截（与主仓 watch_rules 一致）
+    ctx_missing_qqq = StrategyContext(
+        symbol='NVDA',
+        execution_interval='1h',
+        exec_bars=hourly,
+        bars_15m=[],
+        bars_1h=hourly,
+        bars_1d=daily,
+        regime=regime,
+        qqq_bull_ma50=None,
+    )
+    assert evaluate_s6_boll_rsi_plan_b(ctx_missing_qqq) is None
+
     # 特征字典仍严格保持 34 维且编码为 6.0
     feat = extract_features(ctx_ok, rule_score_total=sig.explanation.sub_scores.total, strategy_id=sig.strategy_id)
     assert len(feat) == 34
@@ -293,6 +306,19 @@ def test_s7_platform_breakout_first_bar_dedup_and_gate() -> None:
         qqq_bull_ma50=False,
     )
     assert evaluate_s7_platform_breakout(ctx_qqq_off) is None
+
+    # QQQ 门控数据缺失时也必须 Fail-Closed 拦截（与主仓 watch_rules 一致）
+    ctx_qqq_missing = StrategyContext(
+        symbol='AMD',
+        execution_interval='1h',
+        exec_bars=exec_bars[:2],
+        bars_15m=[],
+        bars_1h=exec_bars[:2],
+        bars_1d=daily,
+        regime=regime,
+        qqq_bull_ma50=None,
+    )
+    assert evaluate_s7_platform_breakout(ctx_qqq_missing) is None
 
 
 def test_trailing_3p_triple_barrier_label() -> None:
