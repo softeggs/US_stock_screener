@@ -1,0 +1,16 @@
+{
+  "format": "muse-rulepack",
+  "formatVersion": 1,
+  "ruleId": "engulfing_boundary",
+  "name": "吞没形态 + 突破回踩确认",
+  "version": 3,
+  "specHash": "03e6c636b54c9565dd96d89e5751383c55f83a5516256429782aa18b162f2a7a",
+  "status": "candidate",
+  "verdict": "insufficient_data",
+  "exportKind": "空间已实现、项目待实现接入",
+  "targetProject": "softeggs/US_stock_screener",
+  "datasetSha256": "f8050eb6dddb13c47bcc6260da1797d2266ff4492ce71f84cce93aff6615f60e",
+  "validationRunId": 6,
+  "generatedAt": "2026-12-31T06:09:00Z",
+  "note": "待应用/待复核更新包；不含可直接合并的业务代码。"
+}
