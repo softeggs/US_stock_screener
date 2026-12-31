@@ -1,0 +1,317 @@
+{
+  "version": "v0.2.1-lgbm-core-oos",
+  "name": "LightGBM 科技股元标签决策模型",
+  "model_type": "lightgbm_meta",
+  "description": "按点时可用性构建交易特征，通过独立校准期筛选先验策略信号。",
+  "execution_interval": "15m",
+  "symbols": [
+    "SNDK",
+    "MU",
+    "WDC",
+    "STX",
+    "PSTG",
+    "NTAP",
+    "NVDA",
+    "AMD",
+    "AVGO",
+    "INTC",
+    "TSM",
+    "ASML",
+    "MRVL",
+    "ARM",
+    "AMAT",
+    "LRCX",
+    "KLAC",
+    "MSFT",
+    "META",
+    "GOOGL",
+    "AMZN",
+    "PLTR",
+    "ORCL",
+    "ANET",
+    "VRT"
+  ],
+  "feature_names": [
+    "exec_dist_ma5_pct",
+    "exec_dist_ma20_pct",
+    "exec_ma5_slope_pct",
+    "exec_ma20_slope_pct",
+    "exec_rsi14",
+    "exec_macd_hist_norm",
+    "exec_macd_hist_delta",
+    "exec_boll_pct_b",
+    "exec_boll_bandwidth",
+    "exec_atr_pct",
+    "exec_vol_ratio_20",
+    "exec_dist_vwap_pct",
+    "tf15_dist_white_pct",
+    "tf15_white_slope_pct",
+    "tf1h_dist_white_pct",
+    "tf1h_white_above_yellow_pct",
+    "tf1d_dist_white_pct",
+    "tf1d_white_above_yellow_pct",
+    "tf1d_rsi14",
+    "rs_vs_smh_5d_pct",
+    "regime_is_bull",
+    "regime_vix_level",
+    "regime_vix_chg_pct",
+    "regime_tnx_level",
+    "regime_smh_vs_qqq_5d",
+    "regime_qqq_vs_spy_5d",
+    "intraday_minute_norm",
+    "rule_score_total",
+    "strategy_code",
+    "rs_vs_qqq_20d_pct",
+    "tf1h_atr_pct",
+    "drawdown_from_20d_high_pct",
+    "intraday_pos_in_range",
+    "sector_code"
+  ],
+  "enabled_strategies": [
+    "S1_ZHIXING_PULLBACK",
+    "S4_ORB_BREAKOUT",
+    "S5_DONCHIAN_MOMENTUM"
+  ],
+  "prob_threshold": 0.467651544339891,
+  "external_signal_weight": 0.0,
+  "train_window": "2022-01-03 ~ 2025-09-30 (35205 样本)",
+  "train_end_date": "2025-09-30",
+  "val_end_date": "2026-03-31",
+  "holdout_start_date": "2026-04-08",
+  "calibrated_threshold": 0.467651544339891,
+  "exit_profile": {
+    "sl_atr_mult": 2.4,
+    "tp_atr_mult": 3.6,
+    "atr_1h_mult": 1.15,
+    "max_hold_bars": 48,
+    "max_stop_pct": 0.065
+  },
+  "git_commit": "7b579e2",
+  "weight_filename": "model.txt",
+  "params": {
+    "objective": "binary",
+    "metric": "auc",
+    "boosting_type": "gbdt",
+    "learning_rate": 0.04,
+    "num_leaves": 15,
+    "max_depth": 4,
+    "min_child_samples": 30,
+    "subsample": 0.85,
+    "colsample_bytree": 0.85,
+    "reg_alpha": 0.5,
+    "reg_lambda": 1.0,
+    "verbose": -1,
+    "seed": 42,
+    "num_threads": 2,
+    "split_mode": "calendar",
+    "calendar": {
+      "train_start": "2022-01-03",
+      "train_end": "2025-09-30",
+      "val_start": "2025-10-08",
+      "val_end": "2026-03-31",
+      "holdout_start": "2026-04-08"
+    },
+    "pure_signals_only": true,
+    "tp_atr_mult": 3.6,
+    "sl_atr_mult": 2.4,
+    "max_hold_bars": 48,
+    "best_iteration": 4,
+    "prob_threshold": 0.467651544339891,
+    "fallback_prob_threshold": 0.52,
+    "label": "T+1 开盘静态三栏；同柱先止损；到期按当柱收盘收益 >0.2% 标正，不含黄线与移动止损"
+  },
+  "eval_summary": {
+    "sample_count": 39896,
+    "train_sample_count": 35205,
+    "val_sample_count": 4691,
+    "excluded_sample_count": 491,
+    "strategy_hit_count": 39896,
+    "positive_label_rate": 0.4591,
+    "val_positive_label_rate": 0.4428,
+    "train_strategy_counts": {
+      "S5_DONCHIAN_MOMENTUM": 4351,
+      "S1_ZHIXING_PULLBACK": 30379,
+      "S4_ORB_BREAKOUT": 475
+    },
+    "val_strategy_counts": {
+      "S5_DONCHIAN_MOMENTUM": 638,
+      "S1_ZHIXING_PULLBACK": 3996,
+      "S4_ORB_BREAKOUT": 57
+    },
+    "train_symbol_counts": {
+      "MU": 1237,
+      "AVGO": 1784,
+      "AMAT": 1282,
+      "WDC": 1382,
+      "NTAP": 1327,
+      "MRVL": 1114,
+      "NVDA": 2115,
+      "AMD": 1126,
+      "KLAC": 1039,
+      "LRCX": 1163,
+      "TSM": 1602,
+      "STX": 1397,
+      "INTC": 813,
+      "ANET": 1877,
+      "PSTG": 1291,
+      "AMZN": 1792,
+      "GOOGL": 1724,
+      "ORCL": 1781,
+      "PLTR": 1824,
+      "MSFT": 1674,
+      "VRT": 1855,
+      "ASML": 968,
+      "META": 2061,
+      "ARM": 673,
+      "SNDK": 304
+    },
+    "val_symbol_counts": {
+      "SNDK": 331,
+      "MU": 353,
+      "NVDA": 141,
+      "AMD": 171,
+      "MSFT": 68,
+      "ARM": 65,
+      "PLTR": 146,
+      "PSTG": 124,
+      "MRVL": 127,
+      "VRT": 267,
+      "INTC": 236,
+      "TSM": 294,
+      "AMAT": 327,
+      "AVGO": 158,
+      "ANET": 79,
+      "AMZN": 138,
+      "ORCL": 25,
+      "NTAP": 13,
+      "GOOGL": 307,
+      "LRCX": 344,
+      "ASML": 222,
+      "KLAC": 242,
+      "WDC": 288,
+      "STX": 223,
+      "META": 2
+    },
+    "train_year_counts": {
+      "2022": 1985,
+      "2023": 12553,
+      "2024": 11768,
+      "2025": 8899
+    },
+    "fold_aucs": [
+      0.5013,
+      0.4939,
+      0.5108,
+      0.5175
+    ],
+    "folds": [
+      {
+        "train_end": "2023-11-06",
+        "val_start": "2023-11-14",
+        "val_end": "2024-05-02",
+        "embargo_sessions": 5,
+        "train_samples": 11620,
+        "val_samples": 7205,
+        "auc": 0.5013,
+        "best_iteration": 2
+      },
+      {
+        "train_end": "2024-04-25",
+        "val_start": "2024-05-03",
+        "val_end": "2024-10-21",
+        "embargo_sessions": 5,
+        "train_samples": 19062,
+        "val_samples": 5590,
+        "auc": 0.4939,
+        "best_iteration": 35
+      },
+      {
+        "train_end": "2024-10-14",
+        "val_start": "2024-10-22",
+        "val_end": "2025-04-10",
+        "embargo_sessions": 5,
+        "train_samples": 24526,
+        "val_samples": 2662,
+        "auc": 0.5108,
+        "best_iteration": 6
+      },
+      {
+        "train_end": "2025-04-03",
+        "val_start": "2025-04-11",
+        "val_end": "2025-09-30",
+        "embargo_sessions": 5,
+        "train_samples": 27461,
+        "val_samples": 7744,
+        "auc": 0.5175,
+        "best_iteration": 2
+      }
+    ],
+    "walk_forward_oos_auc": 0.5066,
+    "walk_forward_mean_fold_auc": 0.5059,
+    "walk_forward_oos_accuracy": 0.5135,
+    "val_auc": 0.5034,
+    "threshold_calibration_status": "selected",
+    "threshold_calibration": {
+      "threshold": 0.467651544339891,
+      "coverage": 0.33233852057130675,
+      "theoretical_ev_in_r": 0.18666195987955192,
+      "realized_mean_return_pct": 0.013109036574001195,
+      "mean_score": 0.47466478395182077
+    },
+    "val_coverage_at_threshold": 0.3323,
+    "val_selected_mean_return_pct": 0.013109,
+    "top10_feature_importance": [
+      {
+        "feature": "regime_smh_vs_qqq_5d",
+        "feature_cn": "SMH相对QQQ5日强弱(%)",
+        "gain": 2045.05
+      },
+      {
+        "feature": "regime_tnx_level",
+        "feature_cn": "10Y美债利率水平(%)",
+        "gain": 1373.72
+      },
+      {
+        "feature": "regime_vix_chg_pct",
+        "feature_cn": "恐慌指数^VIX日变动(%)",
+        "gain": 875.75
+      },
+      {
+        "feature": "regime_vix_level",
+        "feature_cn": "恐慌指数^VIX水平",
+        "gain": 390.2
+      },
+      {
+        "feature": "exec_atr_pct",
+        "feature_cn": "执行周期ATR波动率(%)",
+        "gain": 324.83
+      },
+      {
+        "feature": "sector_code",
+        "feature_cn": "科技子赛道编码",
+        "gain": 169.73
+      },
+      {
+        "feature": "rs_vs_qqq_20d_pct",
+        "feature_cn": "20日相对QQQ超额强弱(%)",
+        "gain": 158.85
+      },
+      {
+        "feature": "tf1d_white_above_yellow_pct",
+        "feature_cn": "日线白线高于黄线(%)",
+        "gain": 142.16
+      },
+      {
+        "feature": "tf1d_rsi14",
+        "feature_cn": "日线RSI(14)",
+        "gain": 114.78
+      },
+      {
+        "feature": "tf1h_white_above_yellow_pct",
+        "feature_cn": "1h白线高于黄线(%)",
+        "gain": 56.65
+      }
+    ]
+  },
+  "created_at": "2026-12-17T15:24:30.421413Z"
+}

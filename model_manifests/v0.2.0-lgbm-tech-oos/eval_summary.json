@@ -1,0 +1,191 @@
+{
+  "sample_count": 44912,
+  "train_sample_count": 39681,
+  "val_sample_count": 5231,
+  "excluded_sample_count": 541,
+  "strategy_hit_count": 44912,
+  "positive_label_rate": 0.461,
+  "val_positive_label_rate": 0.4408,
+  "train_strategy_counts": {
+    "S5_DONCHIAN_MOMENTUM": 4043,
+    "S2_MULTI_TF_CROSS": 1893,
+    "S3_VWAP_TREND_PULLBACK": 3247,
+    "S1_ZHIXING_PULLBACK": 30129,
+    "S4_ORB_BREAKOUT": 369
+  },
+  "val_strategy_counts": {
+    "S5_DONCHIAN_MOMENTUM": 596,
+    "S2_MULTI_TF_CROSS": 243,
+    "S1_ZHIXING_PULLBACK": 3964,
+    "S3_VWAP_TREND_PULLBACK": 387,
+    "S4_ORB_BREAKOUT": 41
+  },
+  "train_symbol_counts": {
+    "MU": 1386,
+    "WDC": 1587,
+    "STX": 1584,
+    "AVGO": 2050,
+    "AMAT": 1461,
+    "LRCX": 1360,
+    "NTAP": 1518,
+    "NVDA": 2349,
+    "ANET": 2148,
+    "MRVL": 1223,
+    "KLAC": 1213,
+    "AMD": 1246,
+    "TSM": 1831,
+    "INTC": 929,
+    "PSTG": 1441,
+    "AMZN": 1986,
+    "GOOGL": 1912,
+    "ORCL": 1980,
+    "PLTR": 2019,
+    "MSFT": 1863,
+    "VRT": 2104,
+    "ASML": 1105,
+    "META": 2281,
+    "ARM": 762,
+    "SNDK": 343
+  },
+  "val_symbol_counts": {
+    "SNDK": 365,
+    "MU": 388,
+    "NVDA": 151,
+    "AMD": 200,
+    "MRVL": 138,
+    "MSFT": 78,
+    "PSTG": 131,
+    "INTC": 256,
+    "TSM": 331,
+    "ASML": 259,
+    "ARM": 72,
+    "LRCX": 385,
+    "PLTR": 148,
+    "AMAT": 365,
+    "VRT": 308,
+    "AVGO": 168,
+    "ANET": 85,
+    "WDC": 330,
+    "AMZN": 154,
+    "ORCL": 29,
+    "NTAP": 15,
+    "GOOGL": 340,
+    "KLAC": 283,
+    "STX": 250,
+    "META": 2
+  },
+  "train_year_counts": {
+    "2022": 2246,
+    "2023": 14127,
+    "2024": 13279,
+    "2025": 10029
+  },
+  "fold_aucs": [
+    0.5006,
+    0.4862,
+    0.5161,
+    0.5159
+  ],
+  "folds": [
+    {
+      "train_end": "2023-11-06",
+      "val_start": "2023-11-14",
+      "val_end": "2024-05-02",
+      "embargo_sessions": 5,
+      "train_samples": 13100,
+      "val_samples": 8111,
+      "auc": 0.5006,
+      "best_iteration": 1
+    },
+    {
+      "train_end": "2024-04-25",
+      "val_start": "2024-05-03",
+      "val_end": "2024-10-21",
+      "embargo_sessions": 5,
+      "train_samples": 21470,
+      "val_samples": 6312,
+      "auc": 0.4862,
+      "best_iteration": 4
+    },
+    {
+      "train_end": "2024-10-14",
+      "val_start": "2024-10-22",
+      "val_end": "2025-04-10",
+      "embargo_sessions": 5,
+      "train_samples": 27629,
+      "val_samples": 3031,
+      "auc": 0.5161,
+      "best_iteration": 2
+    },
+    {
+      "train_end": "2025-04-03",
+      "val_start": "2025-04-11",
+      "val_end": "2025-09-30",
+      "embargo_sessions": 5,
+      "train_samples": 30981,
+      "val_samples": 8700,
+      "auc": 0.5159,
+      "best_iteration": 15
+    }
+  ],
+  "walk_forward_oos_auc": 0.5091,
+  "walk_forward_mean_fold_auc": 0.5047,
+  "walk_forward_oos_accuracy": 0.5153,
+  "val_auc": 0.494,
+  "threshold_calibration_status": "no_positive_ev_threshold",
+  "threshold_calibration": null,
+  "val_coverage_at_threshold": 0.0,
+  "val_selected_mean_return_pct": null,
+  "top10_feature_importance": [
+    {
+      "feature": "regime_smh_vs_qqq_5d",
+      "feature_cn": "SMH相对QQQ5日强弱(%)",
+      "gain": 1743.6
+    },
+    {
+      "feature": "regime_tnx_level",
+      "feature_cn": "10Y美债利率水平(%)",
+      "gain": 1060.18
+    },
+    {
+      "feature": "regime_vix_chg_pct",
+      "feature_cn": "恐慌指数^VIX日变动(%)",
+      "gain": 626.11
+    },
+    {
+      "feature": "regime_vix_level",
+      "feature_cn": "恐慌指数^VIX水平",
+      "gain": 288.94
+    },
+    {
+      "feature": "exec_atr_pct",
+      "feature_cn": "执行周期ATR波动率(%)",
+      "gain": 251.54
+    },
+    {
+      "feature": "sector_code",
+      "feature_cn": "科技子赛道编码",
+      "gain": 242.85
+    },
+    {
+      "feature": "tf1d_white_above_yellow_pct",
+      "feature_cn": "日线白线高于黄线(%)",
+      "gain": 152.52
+    },
+    {
+      "feature": "rs_vs_qqq_20d_pct",
+      "feature_cn": "20日相对QQQ超额强弱(%)",
+      "gain": 124.92
+    },
+    {
+      "feature": "intraday_minute_norm",
+      "feature_cn": "盘中时间进度(0~1)",
+      "gain": 81.29
+    },
+    {
+      "feature": "tf1d_rsi14",
+      "feature_cn": "日线RSI(14)",
+      "gain": 80.43
+    }
+  ]
+}

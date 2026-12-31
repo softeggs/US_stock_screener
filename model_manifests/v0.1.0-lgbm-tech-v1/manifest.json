@@ -1,0 +1,158 @@
+{
+  "version": "v0.1.0-lgbm-tech-v1",
+  "name": "V1 LightGBM 科技股元标签决策模型",
+  "model_type": "lightgbm_meta",
+  "description": "基于存储(含SNDK)/芯片/AI 多周期特征与三层大盘宏观因子的 Walk-Forward LightGBM 元标签模型，内置 TreeSHAP 中文解释。",
+  "execution_interval": "15m",
+  "symbols": [
+    "SNDK",
+    "MU",
+    "WDC",
+    "STX",
+    "NVDA",
+    "AMD",
+    "AVGO",
+    "INTC",
+    "TSM",
+    "MSFT",
+    "META",
+    "GOOGL",
+    "AMZN",
+    "PLTR",
+    "SPY",
+    "QQQ",
+    "IWM",
+    "SMH",
+    "SOXX",
+    "XLK",
+    "^VIX",
+    "^TNX",
+    "UUP"
+  ],
+  "feature_names": [
+    "exec_dist_ma5_pct",
+    "exec_dist_ma20_pct",
+    "exec_ma5_slope_pct",
+    "exec_ma20_slope_pct",
+    "exec_rsi14",
+    "exec_macd_hist_norm",
+    "exec_macd_hist_delta",
+    "exec_boll_pct_b",
+    "exec_boll_bandwidth",
+    "exec_atr_pct",
+    "exec_vol_ratio_20",
+    "exec_dist_vwap_pct",
+    "tf15_dist_white_pct",
+    "tf15_white_slope_pct",
+    "tf1h_dist_white_pct",
+    "tf1h_white_above_yellow_pct",
+    "tf1d_dist_white_pct",
+    "tf1d_white_above_yellow_pct",
+    "tf1d_rsi14",
+    "rs_vs_smh_5d_pct",
+    "regime_is_bull",
+    "regime_vix_level",
+    "regime_vix_chg_pct",
+    "regime_tnx_level",
+    "regime_smh_vs_qqq_5d",
+    "regime_qqq_vs_spy_5d",
+    "intraday_minute_norm",
+    "rule_score_total"
+  ],
+  "enabled_strategies": [
+    "S1_ZHIXING_PULLBACK",
+    "S2_MULTI_TF_CROSS",
+    "S3_VWAP_TREND_PULLBACK",
+    "S4_ORB_BREAKOUT",
+    "S5_DONCHIAN_MOMENTUM"
+  ],
+  "prob_threshold": 0.5,
+  "external_signal_weight": 0.0,
+  "train_window": "2026-06-24 ~ 2026-11-04 (6319 样本)",
+  "git_commit": "7b579e2",
+  "weight_filename": "model.txt",
+  "params": {
+    "objective": "binary",
+    "metric": "auc",
+    "boosting_type": "gbdt",
+    "learning_rate": 0.04,
+    "num_leaves": 15,
+    "max_depth": 4,
+    "min_child_samples": 30,
+    "subsample": 0.85,
+    "colsample_bytree": 0.85,
+    "reg_alpha": 0.5,
+    "reg_lambda": 1.0,
+    "verbose": -1,
+    "seed": 42,
+    "prob_threshold": 0.5,
+    "tp_atr_mult": 2.0,
+    "sl_atr_mult": 1.5,
+    "max_hold_bars": 24
+  },
+  "eval_summary": {
+    "sample_count": 6319,
+    "strategy_hit_count": 1665,
+    "positive_label_rate": 0.3975,
+    "walk_forward_oos_auc": 0.5011,
+    "walk_forward_oos_accuracy": 0.5896,
+    "fold_aucs": [
+      0.6488,
+      0.4453,
+      0.5039
+    ],
+    "top10_feature_importance": [
+      {
+        "feature": "regime_vix_chg_pct",
+        "feature_cn": "恐慌指数^VIX日变动(%)",
+        "gain": 1527.61
+      },
+      {
+        "feature": "regime_vix_level",
+        "feature_cn": "恐慌指数^VIX水平",
+        "gain": 855.53
+      },
+      {
+        "feature": "tf1d_white_above_yellow_pct",
+        "feature_cn": "日线白线高于黄线(%)",
+        "gain": 672.74
+      },
+      {
+        "feature": "regime_qqq_vs_spy_5d",
+        "feature_cn": "QQQ相对SPY5日强弱(%)",
+        "gain": 640.28
+      },
+      {
+        "feature": "regime_smh_vs_qqq_5d",
+        "feature_cn": "SMH相对QQQ5日强弱(%)",
+        "gain": 595.47
+      },
+      {
+        "feature": "regime_tnx_level",
+        "feature_cn": "10Y美债利率水平(%)",
+        "gain": 254.66
+      },
+      {
+        "feature": "tf1h_white_above_yellow_pct",
+        "feature_cn": "1h白线高于黄线(%)",
+        "gain": 232.1
+      },
+      {
+        "feature": "tf1d_dist_white_pct",
+        "feature_cn": "日线偏离知行白线(%)",
+        "gain": 223.21
+      },
+      {
+        "feature": "tf1d_rsi14",
+        "feature_cn": "日线RSI(14)",
+        "gain": 214.23
+      },
+      {
+        "feature": "exec_vol_ratio_20",
+        "feature_cn": "成交量/20均量比",
+        "gain": 179.99
+      }
+    ]
+  },
+  "created_at": "2026-12-17T08:18:29.138156Z"
+}

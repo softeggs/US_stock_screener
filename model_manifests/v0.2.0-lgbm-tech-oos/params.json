@@ -1,0 +1,32 @@
+{
+  "objective": "binary",
+  "metric": "auc",
+  "boosting_type": "gbdt",
+  "learning_rate": 0.04,
+  "num_leaves": 15,
+  "max_depth": 4,
+  "min_child_samples": 30,
+  "subsample": 0.85,
+  "colsample_bytree": 0.85,
+  "reg_alpha": 0.5,
+  "reg_lambda": 1.0,
+  "verbose": -1,
+  "seed": 42,
+  "num_threads": 2,
+  "split_mode": "calendar",
+  "calendar": {
+    "train_start": "2022-01-03",
+    "train_end": "2025-09-30",
+    "val_start": "2025-10-08",
+    "val_end": "2026-03-31",
+    "holdout_start": "2026-04-08"
+  },
+  "pure_signals_only": true,
+  "tp_atr_mult": 3.6,
+  "sl_atr_mult": 2.4,
+  "max_hold_bars": 48,
+  "best_iteration": 3,
+  "prob_threshold": 0.52,
+  "fallback_prob_threshold": 0.52,
+  "label": "T+1 开盘静态三栏；同柱先止损；到期按当柱收盘收益 >0.2% 标正，不含黄线与移动止损"
+}

@@ -1,0 +1,188 @@
+{
+  "sample_count": 6096,
+  "train_sample_count": 5352,
+  "val_sample_count": 744,
+  "excluded_sample_count": 102,
+  "strategy_hit_count": 6096,
+  "positive_label_rate": 0.4602,
+  "val_positive_label_rate": 0.4449,
+  "train_strategy_counts": {
+    "S5_DONCHIAN_MOMENTUM": 5352
+  },
+  "val_strategy_counts": {
+    "S5_DONCHIAN_MOMENTUM": 744
+  },
+  "train_symbol_counts": {
+    "MU": 202,
+    "AVGO": 287,
+    "AMAT": 189,
+    "NTAP": 183,
+    "WDC": 195,
+    "LRCX": 196,
+    "TSM": 254,
+    "MRVL": 189,
+    "STX": 194,
+    "INTC": 115,
+    "KLAC": 159,
+    "PSTG": 137,
+    "ANET": 276,
+    "AMZN": 244,
+    "ORCL": 267,
+    "PLTR": 283,
+    "MSFT": 256,
+    "ASML": 198,
+    "AMD": 193,
+    "VRT": 247,
+    "NVDA": 345,
+    "META": 317,
+    "GOOGL": 251,
+    "ARM": 132,
+    "SNDK": 43
+  },
+  "val_symbol_counts": {
+    "SNDK": 70,
+    "MU": 72,
+    "NVDA": 32,
+    "AMD": 24,
+    "PSTG": 18,
+    "MRVL": 20,
+    "VRT": 34,
+    "ARM": 10,
+    "AMAT": 49,
+    "AVGO": 24,
+    "AMZN": 21,
+    "PLTR": 20,
+    "ANET": 9,
+    "NTAP": 1,
+    "INTC": 45,
+    "ORCL": 5,
+    "TSM": 41,
+    "LRCX": 52,
+    "ASML": 33,
+    "GOOGL": 30,
+    "KLAC": 47,
+    "MSFT": 7,
+    "WDC": 42,
+    "STX": 38
+  },
+  "train_year_counts": {
+    "2022": 311,
+    "2023": 1844,
+    "2024": 1900,
+    "2025": 1297
+  },
+  "fold_aucs": [
+    0.5203,
+    0.5251,
+    0.6055,
+    0.5334
+  ],
+  "folds": [
+    {
+      "train_end": "2023-11-06",
+      "val_start": "2023-11-14",
+      "val_end": "2024-05-02",
+      "embargo_sessions": 5,
+      "train_samples": 1727,
+      "val_samples": 1160,
+      "auc": 0.5203,
+      "best_iteration": 8
+    },
+    {
+      "train_end": "2024-04-25",
+      "val_start": "2024-05-03",
+      "val_end": "2024-10-21",
+      "embargo_sessions": 5,
+      "train_samples": 2927,
+      "val_samples": 840,
+      "auc": 0.5251,
+      "best_iteration": 3
+    },
+    {
+      "train_end": "2024-10-14",
+      "val_start": "2024-10-22",
+      "val_end": "2025-04-10",
+      "embargo_sessions": 5,
+      "train_samples": 3738,
+      "val_samples": 437,
+      "auc": 0.6055,
+      "best_iteration": 2
+    },
+    {
+      "train_end": "2025-04-03",
+      "val_start": "2025-04-11",
+      "val_end": "2025-09-30",
+      "embargo_sessions": 5,
+      "train_samples": 4216,
+      "val_samples": 1136,
+      "auc": 0.5334,
+      "best_iteration": 1
+    }
+  ],
+  "walk_forward_oos_auc": 0.5147,
+  "walk_forward_mean_fold_auc": 0.5461,
+  "walk_forward_oos_accuracy": 0.5284,
+  "val_auc": 0.5307,
+  "threshold_calibration_status": "selected",
+  "threshold_calibration": {
+    "threshold": 0.4628635139205668,
+    "coverage": 0.29838709677419356,
+    "theoretical_ev_in_r": 0.17444152697005044,
+    "realized_mean_return_pct": 0.3037449580571534,
+    "mean_score": 0.4697766107880202
+  },
+  "val_coverage_at_threshold": 0.2984,
+  "val_selected_mean_return_pct": 0.303745,
+  "top10_feature_importance": [
+    {
+      "feature": "regime_vix_chg_pct",
+      "feature_cn": "恐慌指数^VIX日变动(%)",
+      "gain": 100.66
+    },
+    {
+      "feature": "regime_tnx_level",
+      "feature_cn": "10Y美债利率水平(%)",
+      "gain": 96.6
+    },
+    {
+      "feature": "intraday_minute_norm",
+      "feature_cn": "盘中时间进度(0~1)",
+      "gain": 69.86
+    },
+    {
+      "feature": "regime_smh_vs_qqq_5d",
+      "feature_cn": "SMH相对QQQ5日强弱(%)",
+      "gain": 59.86
+    },
+    {
+      "feature": "tf1d_dist_white_pct",
+      "feature_cn": "日线偏离知行白线(%)",
+      "gain": 31.72
+    },
+    {
+      "feature": "rs_vs_smh_5d_pct",
+      "feature_cn": "5日相对SMH超额强弱(%)",
+      "gain": 28.46
+    },
+    {
+      "feature": "regime_vix_level",
+      "feature_cn": "恐慌指数^VIX水平",
+      "gain": 24.94
+    },
+    {
+      "feature": "regime_is_bull",
+      "feature_cn": "大盘多头状态标记",
+      "gain": 16.27
+    },
+    {
+      "feature": "exec_atr_pct",
+      "feature_cn": "执行周期ATR波动率(%)",
+      "gain": 13.55
+    },
+    {
+      "feature": "exec_dist_ma5_pct",
+      "feature_cn": "执行周期偏离MA5(%)",
+      "gain": 12.66
+    }
+  ]
+}

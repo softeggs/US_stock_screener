@@ -785,7 +785,7 @@ def create_app(
 
     def _require_quant() -> 'QuantService':
         if quant_service is None:
-            raise HTTPException(503, '量化模型工作树或依赖未就绪，请在同级目录检出 US_stock_screener-model 并安装其依赖')
+            raise HTTPException(503, '量化模型依赖未就绪，请在项目根目录执行 pip install -e . 安装 trading_model_lab 依赖')
         return quant_service
 
     @app.get('/api/quant/universe')

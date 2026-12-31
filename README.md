@@ -192,8 +192,8 @@ HTTP 与 Stdio 提供同一组 20 个只读工具：
 (cd backend && ./.venv/bin/python -m pytest -v)
 (cd frontend && npm run build)
 
-# 在模型工作树中运行
-../US_stock_screener/backend/.venv/bin/python -m pytest -v trading_model_lab/tests
+# 在项目根目录运行（单仓整合后无需切换模型工作树）
+./backend/.venv/bin/python -m pytest -v trading_model_lab/tests
 ```
 
 **Windows PowerShell**
@@ -204,8 +204,12 @@ Push-Location backend
 Pop-Location
 npm --prefix frontend run build
 
-# 在模型工作树中运行
-& ..\US_stock_screener\backend\.venv\Scripts\python.exe -m pytest -v trading_model_lab/tests
+# 在项目根目录运行（单仓整合后无需切换模型工作树）
+& .\backend\.venv\Scripts\python.exe -m pytest -v trading_model_lab/tests
 ```
 
 前端构建先运行 `tsc --noEmit`，再执行 Vite 打包；构建通过不替代 GUI 交互验收。
+
+## 量化模型实验室（`trading_model_lab`）
+
+历史行情数仓、特征训练、回测、仿真账本与模型清单规范已并入本仓库，详见 [docs/TRADING_MODEL_LAB.md](docs/TRADING_MODEL_LAB.md)。日常 GUI 运行默认使用仓库内 `trading_model_lab` 与 `~/.us_stock_screener/registry/` 中的冻结模型产物；如需在实验阶段临时切换外部模型目录，可设置环境变量 `QUANT_MODEL_WORKTREE`。

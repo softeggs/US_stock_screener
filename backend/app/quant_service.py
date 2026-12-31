@@ -20,12 +20,12 @@ from .market_data import MarketData
 from .schemas import Candle, Interval
 from .storage import Storage
 
-# 同级工作树可以随项目迁移；不同布局用环境变量指定，不依赖 macOS 个人目录。
+# 默认直接加载单仓内 trading_model_lab；仅当显式指定 QUANT_MODEL_WORKTREE 时才切换至外部实验目录，便于冻结 GUI 与独立实验隔离。
 _model_worktree_override = os.environ.get('QUANT_MODEL_WORKTREE', '').strip()
 _MODEL_WORKTREE = (
     Path(_model_worktree_override).expanduser().resolve()
     if _model_worktree_override
-    else Path(__file__).resolve().parents[3] / 'US_stock_screener-model'
+    else Path(__file__).resolve().parents[2]
 )
 if _MODEL_WORKTREE.is_dir() and str(_MODEL_WORKTREE) not in sys.path:
     sys.path.insert(0, str(_MODEL_WORKTREE))
