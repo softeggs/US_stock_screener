@@ -5,9 +5,9 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from time import monotonic
+from time import monotonic, time
 from typing import Any, Callable
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import anyio
 import httpx
@@ -21,12 +21,18 @@ from .cross_predictor import predict_cross
 from .defense_lines import evaluate_defense_lines
 from .hsbc_parser import parse_hsbc_positions
 from .hsbc_orders import OrderSyncRequest, parse_hsbc_orders
-from .hsbc_status import HsbcSessionLogCreate, HsbcStatusReport, HsbcStatusStore
+from .hsbc_status import (
+    HsbcSessionLogCreate,
+    HsbcStatusReport,
+    HsbcStatusStore,
+    is_hsbc_midnight_check_window,
+    is_hsbc_overnight_watch_window,
+)
 from .hsbc_trade_preview import TradePreviewDraft, TradePreviewQueue
 from .hsbc_profit import ExecutionDetail
 from .hsbc_refresh import HsbcRefreshQueue
 from .market_data import MarketData, test_proxy
-from .ras_relay import ORIGIN, ConfirmationDraft, RelayPublisher, RelayTargets, credential
+from .ras_relay import BEIJING, ORIGIN, ConfirmationDraft, RelayPublisher, RelayTargets, credential
 from .rule_replay import RuleReplayKlineResult, RuleReplayRequest, RuleReplayResult, RuleReplayService
 from .mcp_server import ScreenerService, create_mcp_server
 from .schemas import (
@@ -53,11 +59,22 @@ def create_app(
     data_dir: Path = DATA_DIR,
     clock: Callable[[], float] | None = None,
     allowed_extension_origin: str | None = 'chrome-extension://bdolcdlhpcpdleianjbchhoncgfoidgc',
+    hsbc_monitor_interval_sec: float = 15.0,
+    hsbc_check_wait_sec: float = 3.0,
 ) -> FastAPI:
     settings = SettingsStore(data_dir / 'settings.json')
     storage = Storage(data_dir / 'screener.db')
     market = MarketData(clock) if clock else MarketData()
     hsbc_status = HsbcStatusStore(clock)
+    dom_picker_snapshot: dict[str, Any] = {
+        'host': '',
+        'path': '',
+        'updated_at': None,
+        'count': 0,
+        'items': [],
+    }
+    last_confirmed_hsbc_status: str | None = None
+    last_expired_alert_ts: float = 0.0
     trade_previews = TradePreviewQueue()
     refresh_requests = HsbcRefreshQueue()
     subscribers: set[asyncio.Queue[str]] = set()
@@ -81,6 +98,7 @@ def create_app(
         lambda: active_view,
         hsbc_status,
         quant_service=quant_service,
+        get_dom_picker=lambda: dict(dom_picker_snapshot),
     )
     rule_replay = RuleReplayService(storage=storage)
     mcp_server = create_mcp_server(screener_service)
@@ -237,12 +255,13 @@ def create_app(
             active_view = ActiveViewState(symbol=watched[0].symbol, interval=active_view.interval, indicators=active_view.indicators)
         publisher = asyncio.create_task(publish())
         rule_publisher = asyncio.create_task(publish_rules())
+        hsbc_monitor = asyncio.create_task(monitor_hsbc_session())
         forwarder = asyncio.create_task(relay.run()) if relay else None
         try:
             async with mcp_server.session_manager.run():
                 yield
         finally:
-            tasks = [publisher, rule_publisher] + ([forwarder] if forwarder else [])
+            tasks = [publisher, rule_publisher, hsbc_monitor] + ([forwarder] if forwarder else [])
             for task in tasks:
                 task.cancel()
             try:
@@ -509,6 +528,81 @@ def create_app(
             if queue.empty():
                 queue.put_nowait('trade-preview')
 
+    def request_hsbc_status_check() -> None:
+        # 00:00 主动唤醒扩展重新检查银行页面实时登录态。
+        for queue in hsbc_work_subscribers.copy():
+            if queue.full():
+                queue.get_nowait()
+            queue.put_nowait('check-status')
+
+    async def monitor_hsbc_session() -> None:
+        # 每个美股交易日北京时间 00:00 执行一次登录检查，未登录则发 Ras 提醒。
+        while True:
+            try:
+                now_ts = clock() if clock else time()
+                now_utc = datetime.fromtimestamp(now_ts, UTC)
+                if is_hsbc_midnight_check_window(now_utc):
+                    bjt_now = now_utc.astimezone(BEIJING)
+                    bjt_date = bjt_now.strftime('%Y-%m-%d')
+                    if storage.last_hsbc_midnight_check_date() != bjt_date:
+                        storage.mark_hsbc_midnight_check_date(bjt_date)
+                        if hsbc_status_snapshot()['extension_online']:
+                            request_hsbc_status_check()
+                            await asyncio.sleep(hsbc_check_wait_sec)
+                        snap = hsbc_status_snapshot()
+                        is_logged_in = bool(
+                            snap['extension_online'] and snap['status'] == 'connected' and not snap['stale']
+                        )
+                        if is_logged_in:
+                            record_backend_session_log(
+                                'backend_midnight_check_ok',
+                                status=snap['status'],
+                                page=snap['page'],
+                                diagnostic=snap['diagnostic'],
+                                reason=f'bjt_date={bjt_date}',
+                            )
+                        else:
+                            if not snap['extension_online']:
+                                detail = '浏览器扩展未连接'
+                            elif snap['status'] == 'expired':
+                                detail = '汇丰会话已过期，需重新登录'
+                            elif snap['stale']:
+                                detail = '最近登录状态已超时'
+                            else:
+                                detail = f"未确认登录（{snap['diagnostic'] or snap['status']}）"
+                            record_backend_session_log(
+                                'backend_midnight_check_not_logged_in',
+                                status=snap['status'],
+                                page=snap['page'],
+                                diagnostic=snap['diagnostic'],
+                                reason=detail,
+                            )
+                            if relay is not None:
+                                queued = storage.record_hsbc_session_alert(
+                                    event_id=f'hsbc-midnight-{bjt_date}',
+                                    event_type='midnight_not_logged_in',
+                                    summary=f'00:00 登录检查未登录 · {detail}',
+                                    payload_dict={
+                                        'checked_at_bjt': bjt_now.strftime('%Y-%m-%d %H:%M:%S'),
+                                        'status': snap['status'],
+                                        'detail': detail,
+                                    },
+                                    relay_route=relay.route,
+                                    now_ts=int(now_ts),
+                                )
+                                if queued:
+                                    record_backend_session_log(
+                                        'backend_hsbc_alert_queued',
+                                        status=snap['status'],
+                                        page=snap['page'],
+                                        reason='midnight_not_logged_in',
+                                    )
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logging.getLogger(__name__).exception('汇丰 00:00 登录检查任务异常')
+            await asyncio.sleep(hsbc_monitor_interval_sec)
+
     def record_backend_session_log(
         event: str,
         *,
@@ -593,17 +687,21 @@ def create_app(
         if origin not in ORIGINS:
             raise HTTPException(status_code=403, detail='不允许的请求来源')
         position = storage.position(draft.symbol)
-        if not position:
-            raise HTTPException(status_code=400, detail='只能为已持仓股票创建预览')
-        if draft.side == 'SELL' and draft.quantity > position.available_shares:
-            raise HTTPException(status_code=400, detail='卖出数量超过本地可交易数量，请先同步持仓')
+        has_position = position is not None and position.shares > 0
+        if draft.side == 'SELL':
+            if not has_position:
+                raise HTTPException(status_code=400, detail='只能为已持仓股票创建卖出预览')
+            if draft.quantity > position.available_shares:
+                raise HTTPException(status_code=400, detail='卖出数量超过本地可交易数量，请先同步持仓')
         bank = hsbc_status.get_status()
         if bank.status != 'connected':
             raise HTTPException(status_code=409, detail='汇丰未连接，请在 Chrome 手动登录或重新登录后再试')
         if bank.diagnostic in ('dashboard_authenticated', 'trading_platform_initializing'):
             raise HTTPException(status_code=409, detail='股票交易平台尚未就绪，请在 Chrome 打开股票交易页面后再试')
+        # 未持仓或已清仓股票买入时改走汇丰自选窗口（watchlist/view）下单。
+        entry = 'portfolio' if has_position else 'watchlist'
         try:
-            result = trade_previews.create(draft)
+            result = trade_previews.create(draft, entry=entry)
             # 推送只包含唤醒信号，订单内容仍须通过受控接口单次领取。
             wake_hsbc_extension()
             return result
@@ -648,11 +746,49 @@ def create_app(
 
     @app.post('/api/hsbc/status')
     async def report_hsbc_status(payload: HsbcStatusReport, origin: str | None = Header(default=None)) -> dict[str, Any]:
+        nonlocal last_confirmed_hsbc_status, last_expired_alert_ts
         # Origin 校验是网页扩展的跨源安全边界；本机其他客户端不应伪造扩展状态。
         if allowed_extension_origin is None or origin != allowed_extension_origin:
             raise HTTPException(status_code=403, detail='不允许的状态上报来源')
         previous = hsbc_status.get_status()
         result = hsbc_status.report(payload)
+        now_ts = clock() if clock else time()
+        now_utc = datetime.fromtimestamp(now_ts, UTC)
+        if result.status == 'connected':
+            last_confirmed_hsbc_status = 'connected'
+        elif result.status == 'expired':
+            was_connected = (last_confirmed_hsbc_status == 'connected') or (
+                previous.status == 'connected' and not previous.stale
+            )
+            last_confirmed_hsbc_status = 'expired'
+            if (
+                was_connected
+                and is_hsbc_overnight_watch_window(now_utc)
+                and (now_ts - last_expired_alert_ts >= 180.0)
+                and relay is not None
+            ):
+                bjt_str = now_utc.astimezone(BEIJING).strftime('%Y-%m-%d %H:%M:%S')
+                queued = storage.record_hsbc_session_alert(
+                    event_id=f'hsbc-expired-{uuid4().hex[:12]}',
+                    event_type='session_expired',
+                    summary=f'汇丰会话已过期，需重新登录（{bjt_str[11:16]}）',
+                    payload_dict={
+                        'checked_at_bjt': bjt_str,
+                        'status': result.status,
+                        'detail': result.diagnostic or '会话失效',
+                    },
+                    relay_route=relay.route,
+                    now_ts=int(now_ts),
+                )
+                if queued:
+                    last_expired_alert_ts = now_ts
+                    record_backend_session_log(
+                        'backend_hsbc_alert_queued',
+                        status=result.status,
+                        page=result.page,
+                        diagnostic=result.diagnostic,
+                        reason='session_expired',
+                    )
         if (
             previous.stale
             or previous.status != result.status
@@ -678,6 +814,40 @@ def create_app(
         nonlocal active_view
         active_view = state.model_copy(update={'updated_at': datetime.now(UTC)})
         return active_view
+
+    @app.post('/api/hsbc/dom-picker')
+    def save_dom_picker(payload: dict[str, Any], origin: str | None = Header(default=None)) -> dict[str, Any]:
+        # 严格校验扩展 Origin，防止本机其他网页伪造元素拾取快照。
+        if allowed_extension_origin is None or origin != allowed_extension_origin:
+            raise HTTPException(status_code=403, detail='不允许的拾取上报来源')
+        raw_items = payload.get('items', [])
+        if not isinstance(raw_items, list):
+            raise HTTPException(status_code=422, detail='items 必须为数组')
+        items = [item for item in raw_items if isinstance(item, dict)][-30:]
+        updated_at = payload.get('updated_at') or payload.get('updatedAt') or datetime.now(UTC).isoformat()
+        dom_picker_snapshot.update(
+            host=str(payload.get('host') or ''),
+            path=str(payload.get('path') or ''),
+            updated_at=str(updated_at),
+            count=len(items),
+            items=items,
+        )
+        return dict(dom_picker_snapshot)
+
+    @app.get('/api/hsbc/dom-picker')
+    def get_dom_picker() -> dict[str, Any]:
+        return dict(dom_picker_snapshot)
+
+    @app.delete('/api/hsbc/dom-picker')
+    def clear_dom_picker(origin: str | None = Header(default=None)) -> dict[str, bool]:
+        if origin != allowed_extension_origin and origin not in ORIGINS:
+            raise HTTPException(status_code=403, detail='不允许的请求来源')
+        dom_picker_snapshot.update(host='', path='', updated_at=None, count=0, items=[])
+        return {'ok': True}
+
+    @app.get('/api/mcp/dom-picker')
+    def mcp_dom_picker() -> dict[str, Any]:
+        return screener_service.dom_picker_payload()
 
     @app.get('/api/mcp/active-view')
     async def mcp_active_view() -> dict[str, Any]:

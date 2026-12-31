@@ -235,6 +235,7 @@ class ScreenerService:
         get_view_state: Callable[[], ActiveViewState],
         hsbc_status: HsbcStatusStore | None = None,
         quant_service: 'QuantService | None' = None,
+        get_dom_picker: Callable[[], dict[str, Any]] | None = None,
     ) -> None:
         self.settings_store = settings_store
         self.storage = storage
@@ -242,7 +243,21 @@ class ScreenerService:
         self.get_view_state = get_view_state
         self.hsbc_status = hsbc_status or HsbcStatusStore()
         self.quant_service = quant_service
+        self.get_dom_picker = get_dom_picker or (lambda: {'host': '', 'path': '', 'updated_at': None, 'count': 0, 'items': []})
         self.watch_rules = WatchRuleEngine(settings_store, storage, market)
+
+    def dom_picker_payload(self) -> dict[str, Any]:
+        raw = self.get_dom_picker()
+        items = raw.get('items', []) if isinstance(raw, dict) else []
+        if not isinstance(items, list):
+            items = []
+        return {
+            'host': str(raw.get('host', '')) if isinstance(raw, dict) else '',
+            'path': str(raw.get('path', '')) if isinstance(raw, dict) else '',
+            'updated_at': raw.get('updated_at') if isinstance(raw, dict) else None,
+            'count': len(items),
+            'items': items,
+        }
 
     def watch_rules_payload(self) -> dict[str, Any]:
         items = self.watch_rules.items()
@@ -804,5 +819,13 @@ def create_mcp_server(service: ScreenerService) -> FastMCP:
     )
     async def screener_get_sim_signals(session_id: str = 'default-live', limit: int = 50) -> dict[str, Any]:
         return await service.sim_signals_payload(session_id=session_id, limit=limit)
+
+    @mcp.tool(
+        name='screener_get_dom_picker',
+        description='只读查询 Chrome 扩展「页面元素拾取器」最新上报的脱敏 DOM 定位指纹（含推荐选择器、匹配数量、data-locale-key、aria 属性与所属容器 ID），用于辅助网页操作与扩展开发。',
+        annotations=READONLY_ANNOTATIONS,
+    )
+    async def screener_get_dom_picker() -> dict[str, Any]:
+        return service.dom_picker_payload()
 
     return mcp

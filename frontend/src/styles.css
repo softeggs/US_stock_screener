@@ -243,6 +243,14 @@
   .watch-select:active {
     transform: scale(0.985);
   }
+  .watch-trade {
+    @apply opacity-45 hover:opacity-100;
+  }
+  .watch-row[data-selected='true'] .watch-trade,
+  .watch-row:hover .watch-trade {
+    @apply opacity-90;
+    color: var(--terminal-accent);
+  }
   .watch-remove {
     @apply opacity-35 hover:opacity-100;
   }

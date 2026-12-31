@@ -53,6 +53,7 @@ def test_mcp_http_and_stdio_tool_parity(tmp_path: Path) -> None:
         'screener_get_backtest_detail',
         'screener_get_sim_portfolio',
         'screener_get_sim_signals',
+        'screener_get_dom_picker',
     }
     assert http_tools == expected_tools
     assert stdio_tools == expected_tools
@@ -97,3 +98,30 @@ def test_mcp_endpoints_candles_pagination_and_backfill(tmp_path: Path, monkeypat
         assert client.get('/api/mcp/quant/backtest-runs').status_code == 200
         assert client.get('/api/mcp/quant/sim-portfolio').status_code == 200
         assert client.get('/api/mcp/quant/sim-signals').status_code == 200
+
+
+def test_dom_picker_extension_to_mcp_roundtrip(tmp_path: Path) -> None:
+    extension = {'Origin': 'chrome-extension://bdolcdlhpcpdleianjbchhoncgfoidgc'}
+    gui = {'Origin': 'http://127.0.0.1:5173'}
+    sample = {
+        'host': 'investments4.personal-banking.hsbc.com.hk',
+        'path': '/stb/zh-hk/watchlist/view',
+        'updatedAt': '2026-12-26T13:30:00.000Z',
+        'items': [{'tag': 'button', 'recommendedSelector': '[data-locale-key="COMMON_QUICK_TRADE"]', 'matchCount': 1}],
+    }
+    with TestClient(create_app(tmp_path)) as client:
+        assert client.get('/api/mcp/dom-picker').json()['count'] == 0
+        # 非扩展来源禁止上报拾取结果。
+        assert client.post('/api/hsbc/dom-picker', json=sample).status_code == 403
+        assert client.post('/api/hsbc/dom-picker', json=sample, headers=gui).status_code == 403
+
+        saved = client.post('/api/hsbc/dom-picker', json=sample, headers=extension)
+        assert saved.status_code == 200
+        assert saved.json()['count'] == 1
+        assert client.get('/api/hsbc/dom-picker').json() == client.get('/api/mcp/dom-picker').json()
+        assert client.get('/api/mcp/dom-picker').json()['host'] == sample['host']
+        assert client.get('/api/mcp/dom-picker').json()['items'][0]['recommendedSelector'] == '[data-locale-key="COMMON_QUICK_TRADE"]'
+
+        assert client.delete('/api/hsbc/dom-picker').status_code == 403
+        assert client.delete('/api/hsbc/dom-picker', headers=extension).status_code == 200
+        assert client.get('/api/mcp/dom-picker').json()['count'] == 0

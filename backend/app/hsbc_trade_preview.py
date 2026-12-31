@@ -26,12 +26,17 @@ class TradePreviewQueue:
         self._lock = Lock()
         self._items: dict[str, dict] = {}
 
-    def create(self, draft: TradePreviewDraft) -> dict:
+    def create(
+        self,
+        draft: TradePreviewDraft,
+        *,
+        entry: Literal['portfolio', 'watchlist'] = 'portfolio',
+    ) -> dict:
         with self._lock:
             self._expire()
             if any(item['status'] in ('waiting', 'working') for item in self._items.values()):
                 raise ValueError('已有交易预览正在处理')
-            item = {'id': uuid4().hex, 'status': 'waiting', 'draft': draft.model_dump(mode='json'),
+            item = {'id': uuid4().hex, 'status': 'waiting', 'entry': entry, 'draft': draft.model_dump(mode='json'),
                     'created': monotonic(), 'ready_since': None, 'message': ''}
             self._items[item['id']] = item
             return self._public(item)

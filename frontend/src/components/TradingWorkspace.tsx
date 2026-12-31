@@ -78,15 +78,16 @@ const TradePlans = memo(function TradePlans({ plans, remove, privacyMode = false
   </section>
 })
 
-export default memo(function TradingWorkspace({ symbol, quotes, positions, selectSymbol, onPositionsChange, onRefreshPositions, plans, notify, remove, privacyMode = false, onTogglePrivacy }: {
+export default memo(function TradingWorkspace({ symbol, quotes, positions, selectSymbol, onPositionsChange, onRefreshPositions, plans, notify, remove, onTrade, checkingBank = false, privacyMode = false, onTogglePrivacy }: {
   symbol: string; quotes: Record<string, Quote>; positions: Position[];
   selectSymbol: (symbol: string) => void; onPositionsChange: (next: Position[], message?: string) => void;
   onRefreshPositions: () => Promise<void>;
   plans: Plan[]; notify: (value: string) => void; remove: (id: number) => void;
+  onTrade: (symbol: string) => void; checkingBank?: boolean;
   privacyMode?: boolean; onTogglePrivacy?: () => void;
 }) {
   return <aside className="min-w-0">
-    <PositionsPanel positions={positions} quotes={quotes} selected={symbol} select={selectSymbol} onChange={onPositionsChange} onRefresh={onRefreshPositions} notify={notify} openBank={() => openHsbc(notify)} privacyMode={privacyMode} onTogglePrivacy={onTogglePrivacy} />
+    <PositionsPanel positions={positions} quotes={quotes} selected={symbol} select={selectSymbol} onChange={onPositionsChange} onRefresh={onRefreshPositions} notify={notify} onTrade={onTrade} checkingBank={checkingBank} privacyMode={privacyMode} onTogglePrivacy={onTogglePrivacy} />
     {!window.screenerDesktop && <a className="button justify-center" href={HSBC} target="_blank" rel="noopener noreferrer"><ExternalLink size={14} /> 在新标签打开汇丰网银</a>}
     <SessionTimer />
     <TradePlans plans={plans} remove={remove} privacyMode={privacyMode} />

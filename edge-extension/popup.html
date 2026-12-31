@@ -62,6 +62,16 @@
       <button id="dismiss-orders" hidden>放弃待确认订单</button>
       <p id="order-message" role="status" class="message"></p>
     </section>
+    <section class="picker-tools">
+      <h2>开发工具 · 页面元素拾取</h2>
+      <p class="muted">开启后可在任意网页零误触点选控件，自动生成脱敏定位 JSON 并复制剪贴板（不采集账号与长数字）。</p>
+      <div class="log-actions">
+        <button id="start-dom-picker" class="primary">开启元素拾取</button>
+        <button id="copy-picked-json">复制拾取 JSON</button>
+        <button id="clear-picked-json">清空</button>
+      </div>
+      <p id="picker-status" class="muted" role="status">暂无拾取记录</p>
+    </section>
     <section class="debug-tools">
       <h2>调试与掉线日志</h2>
       <p class="muted">本机保留最近 500 条并自动回调至本机服务日志库；弹窗消失不代表银行已确认续签。</p>

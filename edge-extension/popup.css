@@ -29,3 +29,4 @@ footer { border-top: 1px solid #263449; padding-top: 9px }
 .tip code { color: #7dd3fc; font-family: ui-monospace, SFMono-Regular, Menlo, monospace }
 .log-actions { display: flex; gap: 6px; margin-bottom: 6px }
 .log-actions button { flex: 1; padding: 6px }
+.picker-tools .primary { width: auto; flex: 1.4 }

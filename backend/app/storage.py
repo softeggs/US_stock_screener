@@ -373,6 +373,54 @@ class Storage:
             )
         return config
 
+    def last_hsbc_midnight_check_date(self) -> str | None:
+        """读取最近一次执行北京时间 00:00 汇丰登录检查的日期（YYYY-MM-DD）。"""
+        with self.connect() as db:
+            row = db.execute("SELECT value_json FROM notification_settings WHERE key = 'hsbc_midnight_check_date'").fetchone()
+            if not row:
+                return None
+            return str(row['value_json']).strip() or None
+
+    def mark_hsbc_midnight_check_date(self, bjt_date: str) -> None:
+        """持久化标记某北京日期已执行 00:00 汇丰登录检查，避免重启重复发送。"""
+        now_iso = datetime.now(UTC).isoformat().replace('+00:00', 'Z')
+        with self.connect() as db:
+            db.execute(
+                '''INSERT INTO notification_settings(key, value_json, updated_at) VALUES ('hsbc_midnight_check_date', ?, ?)
+                   ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at''',
+                (bjt_date, now_iso),
+            )
+
+    def record_hsbc_session_alert(
+        self,
+        *,
+        event_id: str,
+        event_type: str,
+        summary: str,
+        payload_dict: dict[str, Any],
+        relay_route: dict[str, Any] | None = None,
+        now_ts: int | None = None,
+    ) -> bool:
+        """将汇丰登录过期或 00:00 未登录提醒写入 relay_outbox（按 event_id 幂等去重）。"""
+        if relay_route is None:
+            return False
+        stamp = int(time()) if now_ts is None else int(now_ts)
+        body = {**payload_dict, 'event_type': event_type}
+        with self.connect() as db:
+            cur = db.execute(
+                '''INSERT OR IGNORE INTO relay_outbox(id, event, route, created, next_at, kind, symbol, summary)
+                   VALUES (?, ?, ?, ?, ?, 'hsbc_session', 'HSBC', ?)''',
+                (
+                    event_id,
+                    json.dumps(body, ensure_ascii=False),
+                    json.dumps(relay_route),
+                    stamp,
+                    stamp,
+                    summary,
+                ),
+            )
+            return cur.rowcount == 1
+
     def record_defense_event(
         self,
         event: DefenseLineEvent,

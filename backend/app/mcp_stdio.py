@@ -257,5 +257,14 @@ async def screener_get_sim_signals(session_id: str = 'default-live', limit: int 
     return await _get('/api/mcp/quant/sim-signals', {'session_id': session_id, 'limit': limit})
 
 
+@mcp.tool(
+    name='screener_get_dom_picker',
+    description='只读查询 Chrome 扩展「页面元素拾取器」最新上报的脱敏 DOM 定位指纹（含推荐选择器、匹配数量、data-locale-key、aria 属性与所属容器 ID），用于辅助网页操作与扩展开发。',
+    annotations=READONLY_ANNOTATIONS,
+)
+async def screener_get_dom_picker() -> dict[str, Any]:
+    return await _get('/api/mcp/dom-picker')
+
+
 if __name__ == '__main__':
     mcp.run(transport='stdio')

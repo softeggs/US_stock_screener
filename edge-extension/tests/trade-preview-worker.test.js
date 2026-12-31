@@ -136,3 +136,89 @@ test('交易提交收到回执后自动关闭临时交易页，仅有唯一汇�
   await new Promise(resolve => setTimeout(resolve, 20))
   assert.equal(tabs.has(20), true, '唯一汇丰页不得被关闭')
 })
+
+test('entry 为 watchlist 时直接打开汇丰自选页并接收该路径回执', async () => {
+  const event = { addListener() {}, removeListener() {} }
+  let onMessage
+  const local = { keepaliveUntil: 0 }, session = { bankLoggedIn: true }
+  const storage = data => ({
+    get: async keys => Object.fromEntries(keys.filter(key => key in data).map(key => [key, data[key]])),
+    set: async values => Object.assign(data, values),
+    remove: async key => { delete data[key] },
+  })
+  const calls = [], tabs = new Map()
+  const chrome = {
+    storage: { local: storage(local), session: storage(session), onChanged: event },
+    runtime: { id: 'extension', onInstalled: event, onStartup: event, onMessage: { addListener: fn => { onMessage = fn } } },
+    alarms: { clear: async () => {}, create: async () => {}, onAlarm: event },
+    notifications: { onClicked: event, create() {} }, action: { openPopup() {} },
+    scripting: { executeScript: async () => {} },
+    tabs: {
+      onUpdated: event,
+      create: async ({ url }) => { calls.push(['create', url]); const tab = { id: 30, url, status: 'complete' }; tabs.set(30, tab); return tab },
+      get: async id => tabs.get(id),
+      update: async (id, data) => { const tab = tabs.get(id); if (tab) Object.assign(tab, data); calls.push(['update', id, data]) },
+      remove: async id => { tabs.delete(id) },
+      sendMessage: async (_id, msg) => { calls.push(['message', msg]); return { ok: true } },
+    },
+  }
+  const item = { id: 'd'.repeat(32), entry: 'watchlist', draft: { symbol: 'INTC', side: 'BUY', price: '57.79', quantity: 1, expiry: null } }
+  const fetch = async url => ({ ok: true, json: async () => url.endsWith('/trade-preview-claim') ? item : {} })
+  const context = vm.createContext({ chrome, fetch, URL, Date, setTimeout, clearTimeout, console })
+  for (const file of ['logic.js', 'background.js', 'debug-log.js', 'keepalive.js']) vm.runInContext(await readFile(new URL(`../${file}`, import.meta.url), 'utf8'), context)
+  context.importScripts = () => {}
+  vm.runInContext(await readFile(new URL('../service-worker.js', import.meta.url), 'utf8'), context)
+  await vm.runInContext('claimTradePreview()', context)
+  assert.equal(calls.find(c => c[0] === 'create')[1], 'https://investments4.personal-banking.hsbc.com.hk/stb/zh-hk/watchlist/view')
+  assert.equal(calls.find(c => c[0] === 'message')[1].draft.entry, 'watchlist')
+  const trusted = { id: 'extension', tab: { id: 30 }, frameId: 0, url: 'https://investments4.personal-banking.hsbc.com.hk/stb/zh-hk/watchlist/view' }
+  const receipt = await new Promise(resolve => onMessage({ type: 'TRADE_RECEIPT', id: item.id, reference: 'P-900001' }, trusted, resolve))
+  assert.equal(receipt.ok, true)
+})
+
+test('持仓页未找到买入股票时自动回退到汇丰自选页且只重试一次', async () => {
+  const event = { addListener() {}, removeListener() {} }
+  const local = { keepaliveUntil: 0 }, session = { bankLoggedIn: true }
+  const storage = data => ({
+    get: async keys => Object.fromEntries(keys.filter(key => key in data).map(key => [key, data[key]])),
+    set: async values => Object.assign(data, values),
+    remove: async key => { delete data[key] },
+  })
+  const calls = [], tabs = new Map()
+  let attempt = 0
+  const chrome = {
+    storage: { local: storage(local), session: storage(session), onChanged: event },
+    runtime: { id: 'extension', onInstalled: event, onStartup: event, onMessage: event },
+    alarms: { clear: async () => {}, create: async () => {}, onAlarm: event },
+    notifications: { onClicked: event, create() {} }, action: { openPopup() {} },
+    scripting: { executeScript: async () => {} },
+    tabs: {
+      onUpdated: event,
+      create: async ({ url }) => { calls.push(['create', url]); const tab = { id: 40, url, status: 'complete' }; tabs.set(40, tab); return tab },
+      get: async id => tabs.get(id),
+      update: async (id, data) => { const tab = tabs.get(id); if (tab) Object.assign(tab, data); calls.push(['update', id, data]) },
+      remove: async id => { tabs.delete(id) },
+      sendMessage: async (_id, msg) => {
+        calls.push(['message', msg.draft.entry])
+        attempt++
+        if (attempt === 1) return { ok: false, notFoundInPortfolio: true, attemptedPreview: false, error: '银行持仓中未找到该股票' }
+        return { ok: true }
+      },
+    },
+  }
+  const item = { id: 'e'.repeat(32), entry: 'portfolio', draft: { symbol: 'NVDA', side: 'BUY', price: '142.58', quantity: 1, expiry: null } }
+  const fetch = async (url, options) => {
+    calls.push(['fetch', url, options])
+    return { ok: true, json: async () => url.endsWith('/trade-preview-claim') ? item : {} }
+  }
+  const context = vm.createContext({ chrome, fetch, URL, Date, setTimeout, clearTimeout, console })
+  for (const file of ['logic.js', 'background.js', 'debug-log.js', 'keepalive.js']) vm.runInContext(await readFile(new URL(`../${file}`, import.meta.url), 'utf8'), context)
+  context.importScripts = () => {}
+  vm.runInContext(await readFile(new URL('../service-worker.js', import.meta.url), 'utf8'), context)
+  await vm.runInContext('claimTradePreview()', context)
+  assert.equal(calls.find(c => c[0] === 'create')[1], 'https://investments4.personal-banking.hsbc.com.hk/stb/zh-hk/portfolio')
+  assert.ok(calls.some(c => c[0] === 'update' && c[2]?.url === 'https://investments4.personal-banking.hsbc.com.hk/stb/zh-hk/watchlist/view'))
+  assert.deepEqual(calls.filter(c => c[0] === 'message').map(c => c[1]), ['portfolio', 'watchlist'])
+  const resultPost = calls.filter(c => c[0] === 'fetch' && c[1].endsWith('/result')).at(-1)
+  assert.equal(JSON.parse(resultPost[2].body).status, 'ready')
+})

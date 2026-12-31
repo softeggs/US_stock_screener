@@ -234,6 +234,7 @@ function classifyHsbcUrl(rawUrl) {
     if (isSessionRedirect(rawUrl)) kind = 'login'
     else if (host === 'investments4.personal-banking.hsbc.com.hk') {
       if (/^\/stb\/zh-hk\/portfolio(?:\/|$)/i.test(path)) kind = 'holdings'
+      else if (/^\/stb\/zh-hk\/watchlist(?:\/|$)/i.test(path)) kind = 'watchlist'
       else if (/^\/stb\/zh-hk\/order-status(?:\/|$)/i.test(path)) kind = 'orders'
       else if (/^\/stb(?:\/|$)/i.test(path)) kind = 'trading'
     } else if (host === 'www.hsbc.com.hk') {

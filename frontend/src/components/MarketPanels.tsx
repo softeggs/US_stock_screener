@@ -1,5 +1,5 @@
 import { memo, useState, type FormEvent } from 'react'
-import { Bell, List, Pin, Plus, RotateCcw, Search, Trash2 } from 'lucide-react'
+import { Bell, List, Pin, Plus, RotateCcw, Search, ShoppingBag, Trash2 } from 'lucide-react'
 import { fmt, signed, sourceNames, timeZones, trend, type AlertDraft, type AlertItem, type CrossPrediction, type Quote, type TimeZoneMode, type WatchlistItem } from '../api'
 import { CrossPredictorCard } from './CrossPredictorCard'
 import { PriceFlip } from './PriceFlip'
@@ -9,8 +9,8 @@ export function SourceBadge({ source, short = false }: { source?: Quote['source'
   return <span className={`source ${source === 'mock' ? 'source-mock' : source ? 'source-live' : ''}`}>{source ? short ? { alpaca: 'ALPACA', yahoo: 'YAHOO', finnhub: 'FINN', mock: 'MOCK', local: 'LOCAL' }[source] : sourceNames[source] : '等待数据'}</span>
 }
 
-const WatchRow = memo(function WatchRow({ symbol, selected, quote, enterDelay, select, remove }: {
-  symbol: string; selected: boolean; quote?: Quote; enterDelay: number; select: (symbol: string) => void; remove: (symbol: string) => void;
+const WatchRow = memo(function WatchRow({ symbol, selected, held, quote, enterDelay, select, remove, onTrade }: {
+  symbol: string; selected: boolean; held: boolean; quote?: Quote; enterDelay: number; select: (symbol: string) => void; remove: (symbol: string) => void; onTrade?: (symbol: string) => void;
 }) {
   return <li className="watch-row" data-selected={selected} style={{ animationDelay: `${enterDelay}ms` }}>
     <button className="watch-select" onClick={() => select(symbol)} aria-pressed={selected}>
@@ -23,13 +23,25 @@ const WatchRow = memo(function WatchRow({ symbol, selected, quote, enterDelay, s
         <span className={`change-pill ${trend(quote?.change_percent)}`}>{signed(quote?.change_percent, '%')}</span>
       </span>
     </button>
+    {onTrade && (
+      <button
+        type="button"
+        className="icon watch-trade"
+        title={held ? `快速买卖 ${symbol}` : `通过汇丰自选买入 ${symbol}`}
+        aria-label={held ? `买卖 ${symbol}` : `买入 ${symbol}`}
+        onClick={() => onTrade(symbol)}
+      >
+        <ShoppingBag size={13} />
+      </button>
+    )}
     <button className="icon watch-remove" aria-label={`移除 ${symbol}`} onClick={() => remove(symbol)}><Trash2 size={13} /></button>
   </li>
 })
 
-export const Watchlist = memo(function Watchlist({ items, selected, quotes, select, add, remove }: {
+export const Watchlist = memo(function Watchlist({ items, selected, quotes, select, add, remove, onTrade, heldSymbols }: {
   items: WatchlistItem[]; selected: string; quotes: Record<string, Quote>; select: (symbol: string) => void;
   add: (symbol: string) => Promise<boolean>; remove: (symbol: string) => void;
+  onTrade?: (symbol: string) => void; heldSymbols?: ReadonlySet<string>;
 }) {
   const [value, setValue] = useState(''), [busy, setBusy] = useState(false)
   async function submit(event: FormEvent) {
@@ -48,12 +60,12 @@ export const Watchlist = memo(function Watchlist({ items, selected, quotes, sele
       <button className="button !px-2.5" aria-label="添加到自选股" disabled={busy}><Plus size={15} /></button>
     </form>
     <ul className="watch-list">
-      {items.map(({ symbol }, index) => <WatchRow key={symbol} symbol={symbol} selected={selected === symbol} quote={quotes[symbol]} enterDelay={Math.min(index, 5) * 50} select={select} remove={remove} />)}
+      {items.map(({ symbol }, index) => <WatchRow key={symbol} symbol={symbol} selected={selected === symbol} held={Boolean(heldSymbols?.has(symbol))} quote={quotes[symbol]} enterDelay={Math.min(index, 5) * 50} select={select} remove={remove} onTrade={onTrade} />)}
     </ul>
     {!items.length && <p className="muted p-4">添加股票代码开始看盘。</p>}
     <p className="muted border-t border-white/[0.06] px-4 py-3">行情可能延迟，以券商报价为准。</p>
   </section>
-}, (a, b) => a.items === b.items && a.selected === b.selected && a.select === b.select && a.add === b.add && a.remove === b.remove &&
+}, (a, b) => a.items === b.items && a.selected === b.selected && a.select === b.select && a.add === b.add && a.remove === b.remove && a.onTrade === b.onTrade && a.heldSymbols === b.heldSymbols &&
   (a.quotes === b.quotes || a.items.every(({ symbol }) => a.quotes[symbol] === b.quotes[symbol])))
 
 const compactNumber = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 2 })
@@ -63,7 +75,7 @@ const quoteTime = {
   cn: new Intl.DateTimeFormat('zh-CN', { timeZone: timeZones.cn.zone, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }),
 }
 
-export const Snapshot = memo(function Snapshot({ symbol, quote, loading = false, timeZone = 'et', prediction = null }: { symbol: string; quote?: Quote; loading?: boolean; timeZone?: TimeZoneMode; prediction?: CrossPrediction | null }) {
+export const Snapshot = memo(function Snapshot({ symbol, quote, loading = false, timeZone = 'et', prediction = null, onTrade, hasPosition = false }: { symbol: string; quote?: Quote; loading?: boolean; timeZone?: TimeZoneMode; prediction?: CrossPrediction | null; onTrade?: (symbol: string) => void; hasPosition?: boolean }) {
   const [pinned, setPinned] = useState(() => {
     try { return localStorage.getItem('snapshot_pinned') === '1' } catch { return false }
   })
@@ -79,6 +91,17 @@ export const Snapshot = memo(function Snapshot({ symbol, quote, loading = false,
       <h2 className="text-xl font-bold">{symbol}</h2>
       <span className="muted">USD · 美股</span>
       <span className="ml-auto text-xs text-slate-400">{quote ? `${quoteTime[timeZone].format(new Date(quote.updated_at))} ${timeZones[timeZone].short}` : '—'}</span>
+      {onTrade && (
+        <button
+          type="button"
+          className="chip active ml-1 inline-flex items-center gap-1"
+          title={hasPosition ? `快速买卖 ${symbol}` : `通过汇丰自选买入 ${symbol}`}
+          aria-label={hasPosition ? `买卖 ${symbol}` : `买入 ${symbol}`}
+          onClick={() => onTrade(symbol)}
+        >
+          <ShoppingBag size={12} /> {hasPosition ? '买卖' : '买入'}
+        </button>
+      )}
       <button
         type="button"
         aria-pressed={pinned}

@@ -105,6 +105,7 @@ async function refresh() {
   await refreshLogs()
   await refreshKeepalive()
   await refreshIdleSessionStatus(state)
+  await refreshPickerStatus()
 }
 
 async function refreshIdleSessionStatus(state = displayedState) {
@@ -201,9 +202,49 @@ $('#clear-logs').addEventListener('click', async () => {
   await refreshLogs()
   if (!result?.ok) $('#log-status').textContent = '清除失败'
 })
+async function refreshPickerStatus() {
+  const { domPickerResult = null } = await chrome.storage.local.get(['domPickerResult'])
+  const count = Array.isArray(domPickerResult?.items) ? domPickerResult.items.length : 0
+  $('#copy-picked-json').disabled = count === 0
+  $('#picker-status').textContent = count
+    ? `上次拾取 ${count} 个元素（${domPickerResult.path || domPickerResult.host || '未知页面'}）`
+    : '暂无拾取记录'
+}
+
+$('#start-dom-picker').addEventListener('click', async () => {
+  $('#picker-status').textContent = '正在注入拾取器…'
+  const result = await chrome.runtime.sendMessage({ type: 'START_DOM_PICKER' })
+  if (result?.ok) {
+    window.close()
+    return
+  }
+  $('#picker-status').textContent = result?.error || '开启失败，请在普通网页中重试'
+})
+
+$('#copy-picked-json').addEventListener('click', async () => {
+  const { domPickerResult = null } = await chrome.storage.local.get(['domPickerResult'])
+  const items = Array.isArray(domPickerResult?.items) ? domPickerResult.items : []
+  if (!items.length) {
+    $('#picker-status').textContent = '暂无拾取记录'
+    return
+  }
+  try {
+    await navigator.clipboard.writeText(JSON.stringify(items, null, 2))
+    $('#picker-status').textContent = `已复制 ${items.length} 条脱敏 JSON 到剪贴板`
+  } catch {
+    $('#picker-status').textContent = '复制失败，请检查浏览器剪贴板权限'
+  }
+})
+
+$('#clear-picked-json').addEventListener('click', async () => {
+  await chrome.runtime.sendMessage({ type: 'CLEAR_DOM_PICKER' })
+  await refreshPickerStatus()
+})
+
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'local' && changes.debugLogs) void refreshLogs()
   if (area === 'local' && (changes.keepaliveHours || changes.keepaliveUntil)) void refreshKeepalive()
+  if (area === 'local' && changes.domPickerResult) void refreshPickerStatus()
 })
 
 $('#interval').addEventListener('change', async event => {

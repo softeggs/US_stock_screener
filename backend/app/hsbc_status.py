@@ -1,7 +1,8 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, time as dt_time, timedelta, timezone
 from threading import RLock
 from time import time
 from typing import Callable, Literal
+from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -11,6 +12,22 @@ HsbcPageState = Literal['holdings', 'login', 'other', 'unknown']
 HsbcLogPageState = Literal['holdings', 'orders', 'dashboard', 'login', 'other', 'unknown']
 HsbcTabKind = Literal['holdings', 'orders', 'trading', 'dashboard', 'online', 'login', 'other']
 STATUS_TTL_SECONDS = 180
+BEIJING = timezone(timedelta(hours=8), 'BJT')
+NY = ZoneInfo('America/New_York')
+
+
+def is_hsbc_overnight_watch_window(dt: datetime) -> bool:
+    """判定是否处于美股交易日北京时间 00:00 至美东 16:00 收盘的汇丰掉线监控窗口。"""
+    bjt = dt.astimezone(BEIJING)
+    ny = dt.astimezone(NY)
+    # 美股交易日（美东周一~周五）的盘中后半夜：北京 00:00 ~ 夏令 04:00 / 冬令 05:00 收盘。
+    return ny.weekday() < 5 and bjt.hour < 6 and ny.time() < dt_time(16, 0)
+
+
+def is_hsbc_midnight_check_window(dt: datetime) -> bool:
+    """判定是否处于美股交易日北京时间 00:00~00:09 每日一次主动登录检查窗口。"""
+    bjt = dt.astimezone(BEIJING)
+    return is_hsbc_overnight_watch_window(dt) and bjt.hour == 0 and bjt.minute < 10
 
 HSBC_SESSION_LOG_EVENTS: frozenset[str] = frozenset({
     'monitor_started', 'keepalive_detected', 'keepalive_clicked', 'keepalive_closed',
@@ -24,7 +41,9 @@ HSBC_SESSION_LOG_EVENTS: frozenset[str] = frozenset({
     'manual_orders_start', 'manual_orders_ok', 'manual_orders_incomplete', 'manual_orders_failed',
     'status_changed', 'session_redirect_detected', 'session_expired', 'idle_tab_closed',
     'query_tab_opened', 'query_tab_closed', 'tab_snapshot', 'ws_connected', 'ws_disconnected',
+    'primary_portfolio_opened', 'bootstrap_failed',
     'backend_status_changed', 'backend_extension_offline', 'backend_extension_online',
+    'backend_midnight_check_ok', 'backend_midnight_check_not_logged_in', 'backend_hsbc_alert_queued',
 })
 
 

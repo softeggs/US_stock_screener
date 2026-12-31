@@ -93,6 +93,9 @@ function connectWorkSocket() {
   }
   socket.onmessage = event => {
     if (event.data === 'pong') lastPong = Date.now()
+    if (event.data === 'check-status') {
+      void recoverOpenBankPages(true).catch(() => {})
+    }
     if (event.data === 'trade-preview') {
       void claimTradePreview()
       void claimRefreshRequest()
@@ -252,9 +255,24 @@ async function claimTradePreview() {
     if (!response.ok) throw new Error('无法领取预览请求')
     item = await response.json()
     if (!item) return
-    const { bankLoggedIn } = await chrome.storage.session.get(['bankLoggedIn'])
+    let { bankLoggedIn } = await chrome.storage.session.get(['bankLoggedIn'])
+    if (!bankLoggedIn) {
+      // 空持仓场景下后台采集可能将 bankLoggedIn 暂置 false，下单前先现场取证一次。
+      await recoverOpenBankPages(true).catch(() => {})
+      ;({ bankLoggedIn } = await chrome.storage.session.get(['bankLoggedIn']))
+    }
     if (!bankLoggedIn) throw new Error('请先登录汇丰并进入股票交易平台')
-    const tab = await chrome.tabs.create({ url: `${TARGET_ORIGIN}/stb/zh-hk/portfolio`, active: false })
+    const useWatchlist = item.entry === 'watchlist'
+    const portfolioPath = '/stb/zh-hk/portfolio'
+    const watchlistPath = '/stb/zh-hk/watchlist/view'
+    const initialPath = useWatchlist ? watchlistPath : portfolioPath
+    const matchesBankPath = (rawUrl, expectedPath) => {
+      try {
+        const parsed = new URL(rawUrl)
+        return parsed.origin === TARGET_ORIGIN && parsed.pathname === expectedPath
+      } catch { return false }
+    }
+    const tab = await chrome.tabs.create({ url: `${TARGET_ORIGIN}${initialPath}`, active: false })
     tabId = tab.id
     if (!Number.isInteger(tabId)) throw new Error('无法打开汇丰页面')
     activeTradePreview = { id: item.id, tabId }
@@ -265,16 +283,31 @@ async function claimTradePreview() {
     })
     await HsbcBackground.waitForPage(chrome, tabId)
     const current = await chrome.tabs.get(tabId)
-    if (current.url !== `${TARGET_ORIGIN}/stb/zh-hk/portfolio`) throw new Error('汇丰页面已跳转，请检查登录状态')
-    await chrome.scripting.executeScript({ target: { tabId }, files: ['trade-preview.js'] })
+    if (!matchesBankPath(current.url, initialPath)) throw new Error('汇丰页面已跳转，请检查登录状态')
+    await chrome.scripting.executeScript({ target: { tabId }, files: ['dom-helper.js', 'trade-preview.js'] })
     let result
     try {
       // 请求只发送一次：预览期间页面可能跳转，重发会重复操作银行表单。
-      result = await sendTradePreviewOnce(tabId, { ...item.draft, requestId: item.id })
+      result = await sendTradePreviewOnce(tabId, { ...item.draft, entry: useWatchlist ? 'watchlist' : 'portfolio', requestId: item.id })
     } catch {
       await chrome.tabs.update(tabId, { active: true })
       tabId = null
       throw new Error('银行页面未及时响应或发生跳转，请先检查银行页面和订单状态，勿重复提交')
+    }
+    if (!result?.ok && !useWatchlist && item.draft?.side === 'BUY' && result?.notFoundInPortfolio && !result?.attemptedPreview) {
+      // 持仓页未找到该股票时（未触发预览前），买入单安全回退到汇丰自选窗口。
+      await chrome.tabs.update(tabId, { url: `${TARGET_ORIGIN}${watchlistPath}` })
+      await HsbcBackground.waitForPage(chrome, tabId)
+      const fallbackTab = await chrome.tabs.get(tabId)
+      if (!matchesBankPath(fallbackTab.url, watchlistPath)) throw new Error('汇丰自选页面已跳转，请检查登录状态')
+      await chrome.scripting.executeScript({ target: { tabId }, files: ['dom-helper.js', 'trade-preview.js'] })
+      try {
+        result = await sendTradePreviewOnce(tabId, { ...item.draft, entry: 'watchlist', requestId: item.id })
+      } catch {
+        await chrome.tabs.update(tabId, { active: true })
+        tabId = null
+        throw new Error('银行自选页面未及时响应或发生跳转，请先检查银行页面和订单状态，勿重复提交')
+      }
     }
     if (!result?.ok) {
       if (result?.attemptedPreview) { await chrome.tabs.update(tabId, { active: true }); tabId = null }
@@ -1116,6 +1149,59 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type === 'CLEAR_DEBUG_LOGS') {
     if (sender.id !== chrome.runtime.id || sender.tab) { sendResponse({ ok: false }); return false }
     debugLog.clear().then(() => sendResponse({ ok: true })).catch(() => sendResponse({ ok: false }))
+    return true
+  }
+  if (message?.type === 'START_DOM_PICKER') {
+    if (sender.id !== chrome.runtime.id || sender.tab) { sendResponse({ ok: false, error: '不允许的请求来源' }); return false }
+    ;(async () => {
+      const tabs = await chrome.tabs.query({ active: true, currentWindow: true })
+      const tab = tabs?.[0]
+      if (!Number.isInteger(tab?.id) || !tab.url) throw new Error('未找到当前活动标签页')
+      let parsed
+      try { parsed = new URL(tab.url) } catch { throw new Error('当前页面不支持元素拾取') }
+      if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('仅支持在 http/https 网页中开启元素拾取')
+      await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['dom-helper.js', 'dom-picker.js'] })
+      return { ok: true }
+    })().then(sendResponse).catch(error => sendResponse({ ok: false, error: String(error?.message || error) }))
+    return true
+  }
+  if (message?.type === 'DOM_PICKER_CAPTURED') {
+    if (sender.id !== chrome.runtime.id || !Number.isInteger(sender.tab?.id)) { sendResponse({ ok: false }); return false }
+    ;(async () => {
+      const payload = message.payload || {}
+      const items = Array.isArray(payload.items) ? payload.items.slice(-30) : []
+      const snapshot = {
+        host: String(payload.host || ''),
+        path: String(payload.path || ''),
+        updatedAt: String(payload.updatedAt || new Date().toISOString()),
+        items,
+      }
+      await chrome.storage.local.set({ domPickerResult: snapshot })
+      // 非阻塞同步至本机后端供 MCP 直接读取；后端未启动时静默兜底不影响本地拾取。
+      try {
+        await fetch(`${API}/hsbc/dom-picker`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(snapshot),
+          signal: typeof AbortSignal !== 'undefined' ? AbortSignal.timeout(3000) : undefined,
+        })
+      } catch {}
+      return { ok: true }
+    })().then(sendResponse).catch(() => sendResponse({ ok: false }))
+    return true
+  }
+  if (message?.type === 'CLEAR_DOM_PICKER') {
+    if (sender.id !== chrome.runtime.id || sender.tab) { sendResponse({ ok: false }); return false }
+    ;(async () => {
+      await chrome.storage.local.remove('domPickerResult')
+      try {
+        await fetch(`${API}/hsbc/dom-picker`, {
+          method: 'DELETE',
+          signal: typeof AbortSignal !== 'undefined' ? AbortSignal.timeout(3000) : undefined,
+        })
+      } catch {}
+      return { ok: true }
+    })().then(sendResponse).catch(() => sendResponse({ ok: false }))
     return true
   }
   if (message?.type === 'START_BACKGROUND') {

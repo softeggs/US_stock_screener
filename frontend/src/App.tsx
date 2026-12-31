@@ -15,6 +15,7 @@ import MarketVerdictBar from './components/MarketVerdictBar'
 import StockChart from './components/StockChart'
 import IndicatorCardsPanel from './components/IndicatorCardsPanel'
 import TradingWorkspace, { openHsbc } from './components/TradingWorkspace'
+import TradePreviewModal, { requireHsbcConnection, type TradeTarget } from './components/TradePreviewModal'
 import HsbcConnectionStatus from './components/HsbcConnectionStatus'
 import OrdersPanel from './components/OrdersPanel'
 import PendingOrdersCard from './components/PendingOrdersCard'
@@ -89,6 +90,10 @@ export default function App() {
   const [defenseEval, setDefenseEval] = useState<DefenseLineEvaluation | null>(null)
   const [connected, setConnected] = useState(false), [toast, setToast] = useState(''), [bootError, setBootError] = useState(''), [reload, setReload] = useState(0)
   const [hsbcStatus, setHsbcStatus] = useState<HsbcStatus | null>(null), [hsbcStatusUnavailable, setHsbcStatusUnavailable] = useState(false)
+  const [tradeTarget, setTradeTarget] = useState<TradeTarget | null>(null)
+  const [blockedTradeSymbol, setBlockedTradeSymbol] = useState<string | null>(null)
+  const [blockedTradeMessage, setBlockedTradeMessage] = useState('')
+  const [checkingBank, setCheckingBank] = useState(false)
   const [hits, setHits] = useState<AlertEvent[]>([]), [defenseHits, setDefenseHits] = useState<DefenseLineEvent[]>([]), [sound, setSound] = useState(false), [switching, setSwitching] = useState(false)
   const toastTimer = useRef(0), lastWs = useRef(0), sourceMode = useRef(settings.data_source)
   const notify = useCallback((text: string) => {
@@ -441,6 +446,32 @@ export default function App() {
   const clearRuleUnread = useCallback(() => setRuleAlertHits([]), [])
   const openRulesPage = useCallback(() => setActivePage('rules'), [])
   const openStrategyPage = useCallback(() => setActivePage('strategy'), [])
+  const openTrade = useCallback(async (sym: string) => {
+    const clean = sym.trim().toUpperCase()
+    const pos = positions.find(p => p.symbol === clean)
+    const hasPosition = Boolean(pos && pos.shares > 0)
+    setCheckingBank(true)
+    try {
+      await requireHsbcConnection()
+      setBlockedTradeSymbol(null)
+      setTradeTarget({
+        symbol: clean,
+        availableShares: pos?.available_shares ?? 0,
+        hasPosition,
+        hintPrice: quotes[clean]?.price ?? null,
+      })
+    } catch (error) {
+      setBlockedTradeMessage(errorText(error))
+      setBlockedTradeSymbol(clean)
+    } finally {
+      setCheckingBank(false)
+    }
+  }, [positions, quotes])
+  const heldSymbols = useMemo(
+    () => new Set(positions.filter(p => p.shares > 0).map(p => p.symbol)),
+    [positions],
+  )
+  const handleOpenTrade = useCallback((sym: string) => { void openTrade(sym) }, [openTrade])
   const inspectRuleHit = useCallback((hit: WatchRuleHit) => {
     setSelected(hit.symbol)
     setInterval(hit.interval)
@@ -566,7 +597,7 @@ export default function App() {
       ) : (
         <main className="workspace mx-auto grid max-w-[1920px] gap-4 p-4">
           <div className="sidebar min-w-0">
-            <Watchlist items={items} selected={selected} quotes={quotes} select={setSelected} add={addSymbol} remove={removeSymbol} />
+            <Watchlist items={items} selected={selected} quotes={quotes} select={setSelected} add={addSymbol} remove={removeSymbol} onTrade={handleOpenTrade} heldSymbols={heldSymbols} />
             <PendingOrdersCard privacyMode={privacyMode} />
             <div className="sidebar-alerts"><AlertsPanel key={selected} symbol={selected} alerts={selectedAlerts} add={addAlert} reset={resetAlert} remove={removeAlert} /></div>
           </div>
@@ -581,7 +612,7 @@ export default function App() {
               onOpenRules={openRulesPage}
               onInspectHit={inspectRuleHit}
             />
-            <Snapshot quote={quote} loading={loadingQuoteSymbol === selected} symbol={selected} timeZone={settings.time_zone} prediction={prediction} />
+            <Snapshot quote={quote} loading={loadingQuoteSymbol === selected} symbol={selected} timeZone={settings.time_zone} prediction={prediction} onTrade={handleOpenTrade} hasPosition={heldSymbols.has(selected)} />
             <StockChart series={candleCache[key] ?? null} interval={interval} setInterval={setInterval} scheme={settings.color_scheme} theme={desktop ? desktopTheme : undefined} timeZone={settings.time_zone} triggerPrice={prediction && (prediction.signal_type === 'PRE_GOLDEN_CROSS' || prediction.signal_type === 'PRE_DEATH_CROSS') ? prediction.trigger_price : null} costPrice={!privacyMode && selectedPosition && selectedPosition.shares > 0 ? selectedPosition.avg_cost : null} defenseEval={defenseEval} overlay={activeOverlay} onClearOverlay={() => setActiveOverlay(null)} onIndicatorsChange={setIndicators} privacyMode={privacyMode} onTogglePrivacy={togglePrivacy} syncStore={chartSync} error={chartError?.key === key ? chartError.message : ''} />
             <IndicatorCardsPanel series={candleCache[key] ?? null} interval={interval} scheme={settings.color_scheme} theme={desktop ? desktopTheme : undefined} timeZone={settings.time_zone} syncStore={chartSync} privacyMode={privacyMode} />
             <RuleAlertsPanel
@@ -607,9 +638,27 @@ export default function App() {
             />
             <OrdersPanel privacyMode={privacyMode} />
           </div>
-          <TradingWorkspace symbol={selected} quotes={quotes} positions={positions} selectSymbol={setSelected} onPositionsChange={handlePositionsChange} onRefreshPositions={refreshPositions} plans={plans} notify={notify} remove={removePlan} privacyMode={privacyMode} onTogglePrivacy={togglePrivacy} />
+          <TradingWorkspace symbol={selected} quotes={quotes} positions={positions} selectSymbol={setSelected} onPositionsChange={handlePositionsChange} onRefreshPositions={refreshPositions} plans={plans} notify={notify} remove={removePlan} onTrade={handleOpenTrade} checkingBank={checkingBank} privacyMode={privacyMode} onTogglePrivacy={togglePrivacy} />
         </main>
       )}
+    {tradeTarget && <TradePreviewModal target={tradeTarget} close={() => setTradeTarget(null)} openBank={() => openHsbc(notify)} />}
+    {blockedTradeSymbol && (
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" role="dialog" aria-modal="true" aria-label="汇丰未连接提示">
+        <div className="panel w-full max-w-md space-y-4 p-5">
+          <div className="flex items-center justify-between">
+            <strong>暂时无法发起 {blockedTradeSymbol} 下单预览</strong>
+            <button type="button" className="icon" aria-label="关闭连接提示" onClick={() => setBlockedTradeSymbol(null)}><X size={16} /></button>
+          </div>
+          <p role="alert" className="text-sm text-amber-200">{blockedTradeMessage}</p>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className="button" onClick={() => openHsbc(notify)}>打开汇丰登录</button>
+            <button type="button" className="primary" disabled={checkingBank} onClick={() => void openTrade(blockedTradeSymbol)}>
+              {checkingBank ? '检查中…' : '重新检查连接'}
+            </button>
+          </div>
+        </div>
+      </div>
+    )}
     {showSettings && <SettingsModal settings={settings} close={closeSettings} save={saveSettings} />}
     {showConfirmation && <ConfirmationDialog close={() => setShowConfirmation(false)} />}
     <CommandPalette

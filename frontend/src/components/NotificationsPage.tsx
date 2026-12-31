@@ -871,7 +871,9 @@ export default memo(function NotificationsPage({
                               ? 'bg-[#beb3ff]/20 text-[#dfd8ff]'
                               : row.kind === 'sim_signal'
                                 ? 'bg-emerald-400/20 text-emerald-200'
-                                : 'bg-sky-400/20 text-sky-200'
+                                : row.kind === 'hsbc_session'
+                                  ? 'bg-rose-400/20 text-rose-200'
+                                  : 'bg-sky-400/20 text-sky-200'
                         }`}>
                           {row.kind === 'defense_line'
                             ? '知行防线'
@@ -879,7 +881,9 @@ export default memo(function NotificationsPage({
                               ? '看盘规则'
                               : row.kind === 'sim_signal'
                                 ? '模型模拟盘'
-                                : '价格预警'}
+                                : row.kind === 'hsbc_session'
+                                  ? '汇丰登录'
+                                  : '价格预警'}
                         </span>
                       </td>
                       <td className="px-4 py-2.5 font-mono font-semibold text-sky-300">{row.symbol || '—'}</td>

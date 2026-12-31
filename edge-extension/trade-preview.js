@@ -1,7 +1,16 @@
 (() => {
   let attemptedPreview = false
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
-  const visible = element => element && element.getClientRects().length > 0
+  const helper = () => globalThis.HsbcDomHelper
+  const visible = element => {
+    const domHelper = helper()
+    return domHelper?.isVisible ? domHelper.isVisible(element) : Boolean(element && element.getClientRects?.().length > 0)
+  }
+  const clickEl = element => {
+    const domHelper = helper()
+    if (domHelper?.triggerClick) domHelper.triggerClick(element)
+    else element?.click?.()
+  }
   async function until(read, message, attempts = 50) {
     for (let i = 0; i < attempts; i++) {
       const value = read()
@@ -56,17 +65,64 @@
     if (!draft || !/^[A-Z0-9.^=-]{1,15}$/.test(draft.symbol) || !['BUY', 'SELL'].includes(draft.side) ||
         !/^\d+(\.\d{1,3})?$/.test(String(draft.price)) || Number(draft.price) <= 0 ||
         !Number.isSafeInteger(draft.quantity) || draft.quantity < 1 || (draft.expiry && !/^\d{4}-\d{2}-\d{2}$/.test(draft.expiry))) throw new Error('预览参数无效')
+    const isWatchlist = draft.entry === 'watchlist' || (typeof location !== 'undefined' && /\/watchlist(?:\/|$)/i.test(location.pathname || ''))
     const market = await until(() => [...document.querySelectorAll('[role="tab"]')].find(e => visible(e) && /^(美國|美国)$/.test(e.innerText.trim())), '未找到美国市场')
-    if (market.getAttribute('aria-selected') !== 'true') market.click()
-    const header = await until(() => [...document.querySelectorAll('[role="rowheader"]')].find(e => visible(e) && e.querySelector('p')?.innerText.trim() === draft.symbol), '银行持仓中未找到该股票')
-    if (header.getAttribute('aria-expanded') !== 'true') header.click()
+    if (market.getAttribute('aria-selected') !== 'true') clickEl(market)
+    const matchSymbolRow = e => {
+      if (!visible(e)) return false
+      const pText = e.querySelector?.('p')?.innerText?.trim()
+      if (pText === draft.symbol) return true
+      const firstToken = (e.innerText || '').trim().split(/\s+/)[0]?.toUpperCase()
+      return firstToken === draft.symbol
+    }
+    let header
+    try {
+      header = await until(() => [...document.querySelectorAll('[role="rowheader"]')].find(matchSymbolRow),
+        isWatchlist ? '银行自选列表中未找到该股票，请先在汇丰「自選」中添加该美股' : '银行持仓中未找到该股票')
+    } catch (error) {
+      if (!isWatchlist && error instanceof Error) error.notFoundInPortfolio = true
+      throw error
+    }
+    if (header.getAttribute('aria-expanded') !== 'true') clickEl(header)
     const expandedId = header.getAttribute('aria-controls')
-    if (!expandedId) throw new Error('无法定位股票操作区域')
-    const action = await until(() => [...(document.getElementById(expandedId)?.querySelectorAll('button') || [])].find(e => visible(e) && e.innerText.trim() === (draft.side === 'BUY' ? '買入' : '沽出')), '未找到对应买卖入口')
-    action.click()
+    const getExpandedContainer = () => {
+      if (expandedId) return document.getElementById(expandedId)
+      if (!isWatchlist) return null
+      const row = header.closest?.('[role="row"]')
+      return row?.nextElementSibling || row || null
+    }
+    if (!expandedId && !isWatchlist) throw new Error('无法定位股票操作区域')
+    const findAction = () => {
+      const container = getExpandedContainer()
+      if (!container) return null
+      if (isWatchlist) {
+        // 自选页展开后优先点击带 data-locale-key="COMMON_QUICK_TRADE" 的「快速買賣」入口。
+        const localeNodes = [...(container.querySelectorAll?.('[data-locale-key="COMMON_QUICK_TRADE"]') || [])]
+        for (const node of localeNodes) {
+          const trigger = node.closest?.('button, a, [role="button"]') || node
+          if (visible(trigger)) return trigger
+        }
+        const quickBtn = [...(container.querySelectorAll?.('button, a, [role="button"]') || [])]
+          .find(e => visible(e) && /^(快速買賣|快速买卖)$/.test((e.innerText || '').trim()))
+        if (quickBtn) return quickBtn
+      }
+      return [...(container.querySelectorAll?.('button') || [])]
+        .find(e => visible(e) && (e.innerText || '').trim() === (draft.side === 'BUY' ? '買入' : '沽出')) || null
+    }
+    const action = await until(findAction, isWatchlist ? '未找到自选快速买卖入口' : '未找到对应买卖入口')
+    clickEl(action)
     const dialog = await until(() => { const d = document.getElementById('stb-quick-trade-container'); return visible(d) && d.querySelector('#quickTradeprice') ? d : null }, '银行快速买卖页面未加载')
     if (!new RegExp(`(?:^|\\s)${draft.symbol.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\(US\\)`).test(dialog.innerText)) throw new Error('银行股票代码不一致')
-    const selected = dialog.querySelector(draft.side === 'BUY' ? '#stb_quick_trade_buy_toggle_button' : '#stb_quick_trade_sell_toggle_button')
+    const sideToggleSelector = draft.side === 'BUY' ? '#stb_quick_trade_buy_toggle_button' : '#stb_quick_trade_sell_toggle_button'
+    let selected = dialog.querySelector(sideToggleSelector)
+    if (isWatchlist && selected && selected.getAttribute('aria-selected') !== 'true') {
+      // 自选页点「快速買賣」可能记住上次方向，需主动切换并确认 aria-selected。
+      selected.click ? clickEl(selected) : undefined
+      selected = await until(() => {
+        const toggle = dialog.querySelector(sideToggleSelector)
+        return toggle && toggle.getAttribute('aria-selected') === 'true' ? toggle : null
+      }, '银行买卖方向切换失败', 20)
+    }
     if (!selected || selected.getAttribute('aria-selected') !== 'true') throw new Error('银行买卖方向不一致')
     if (!/限價盤|限价盘/.test(dialog.querySelector('#orderType')?.innerText || '')) throw new Error('银行订单类型不是限价盘')
     let price = dialog.querySelector('#quickTradeprice'), quantity = dialog.querySelector('#quickTradequantity'), expiry = dialog.querySelector('#quickTradeexpiryDate')
@@ -154,7 +210,12 @@
   }
   chrome.runtime.onMessage.addListener((message, _sender, respond) => {
     if (message?.type !== 'PREPARE_TRADE_PREVIEW') return false
-    prepare(message.draft).then(respond).catch(error => respond({ ok: false, attemptedPreview, error: String(error?.message || error) }))
+    prepare(message.draft).then(respond).catch(error => respond({
+      ok: false,
+      attemptedPreview,
+      notFoundInPortfolio: Boolean(error?.notFoundInPortfolio),
+      error: String(error?.message || error),
+    }))
     return true
   })
 })()

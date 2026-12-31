@@ -134,3 +134,35 @@ def test_dismiss_failed_or_blocked_submission(tmp_path) -> None:
         assert client.post(f'/api/hsbc/trade-preview/{done_id}/result', json={'status': 'ready'}, headers=extension).status_code == 200
         assert client.post(f'/api/hsbc/trade-preview/{done_id}/result', json={'status': 'submitted'}, headers=extension).status_code == 200
         assert client.delete(f'/api/hsbc/trade-submissions/{done_id}', headers=gui).status_code == 404
+
+
+def test_buy_preview_without_position_uses_watchlist_entry(tmp_path) -> None:
+    gui = {'Origin': 'http://127.0.0.1:5173'}
+    extension = {'Origin': 'chrome-extension://bdolcdlhpcpdleianjbchhoncgfoidgc'}
+    with TestClient(create_app(tmp_path)) as client:
+        assert client.post('/api/hsbc/status', headers=extension, json={'status': 'connected', 'page': 'holdings'}).status_code == 200
+
+        # 空持仓卖出仍被拒绝。
+        sell_no_pos = client.post('/api/hsbc/trade-preview', json={'symbol': 'NVDA', 'side': 'SELL', 'price': '120.000', 'quantity': 1}, headers=gui)
+        assert sell_no_pos.status_code == 400
+
+        # 空持仓买入允许创建，并标记走汇丰自选窗口（watchlist）。
+        buy_no_pos = client.post('/api/hsbc/trade-preview', json={'symbol': 'NVDA', 'side': 'BUY', 'price': '120.000', 'quantity': 1}, headers=gui)
+        assert buy_no_pos.status_code == 200
+        assert buy_no_pos.json()['entry'] == 'watchlist'
+        buy_id = buy_no_pos.json()['id']
+        claimed = client.post('/api/hsbc/trade-preview-claim', headers=extension).json()
+        assert claimed['entry'] == 'watchlist'
+        assert client.delete(f'/api/hsbc/trade-submissions/{buy_id}', headers=gui).status_code == 200
+
+        # 已清仓（shares == 0）同样禁止卖出，买入走 watchlist。
+        client.put('/api/positions/AMD', json={'symbol': 'AMD', 'shares': 0, 'available_shares': 0, 'avg_cost': 100})
+        assert client.post('/api/hsbc/trade-preview', json={'symbol': 'AMD', 'side': 'SELL', 'price': '100.000', 'quantity': 1}, headers=gui).status_code == 400
+        buy_zero = client.post('/api/hsbc/trade-preview', json={'symbol': 'AMD', 'side': 'BUY', 'price': '100.000', 'quantity': 1}, headers=gui)
+        assert buy_zero.status_code == 200 and buy_zero.json()['entry'] == 'watchlist'
+        assert client.delete(f"/api/hsbc/trade-submissions/{buy_zero.json()['id']}", headers=gui).status_code == 200
+
+        # 有正持仓时买入仍走 portfolio。
+        client.put('/api/positions/AAPL', json={'symbol': 'AAPL', 'shares': 2, 'available_shares': 2, 'avg_cost': 150})
+        buy_held = client.post('/api/hsbc/trade-preview', json={'symbol': 'AAPL', 'side': 'BUY', 'price': '150.000', 'quantity': 1}, headers=gui)
+        assert buy_held.status_code == 200 and buy_held.json()['entry'] == 'portfolio'

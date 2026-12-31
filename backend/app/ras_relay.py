@@ -114,6 +114,35 @@ def credential() -> str:
     return value
 
 
+def format_hsbc_session_event(data: dict[str, Any], request_id: str, route: dict[str, Any]) -> dict[str, Any]:
+    """将汇丰会话过期或 00:00 未登录检查事件格式化为 Ras 手机通知。"""
+    event_type = data.get('event_type')
+    checked_at = str(data.get('checked_at_bjt') or '')
+    detail = str(data.get('detail') or '')
+    if event_type == 'session_expired':
+        title = '汇丰会话已过期，需要重新登录'
+        lines = [
+            f'时间：{checked_at}（北京时间）' if checked_at else '时间：刚刚',
+            '状态变化：已登录 → 需要再次登录',
+        ]
+        if detail:
+            lines.append(f'诊断说明：{detail}')
+        lines.append('提示：当前处于美股交易时段监控窗口，请打开浏览器重新扫码登录汇丰。')
+    else:
+        title = '汇丰 00:00 登录检查：当前未登录'
+        lines = [
+            f'检查时间：{checked_at}（北京时间）' if checked_at else '检查时间：00:00',
+            f'当前状态：{detail or "未检测到有效登录会话"}',
+            '提示：美股交易时段即将延续至收盘，请及时打开浏览器扫码登录汇丰。',
+        ]
+    return {
+        **route,
+        'requestId': request_id,
+        'title': title,
+        'body': '\n'.join(lines),
+    }
+
+
 def format_alert(event: AlertEvent, request_id: str, route: dict[str, Any]) -> dict[str, Any]:
     quote = event.quote
     alert = event.alert
@@ -558,6 +587,10 @@ class RelayPublisher:
             return json.loads(row['payload'])
         notif_settings = self.storage.notification_settings()
         followup = notif_settings.alert_followup
+        if row.get('kind') == 'hsbc_session':
+            session_data = json.loads(row['event'])
+            payload = format_hsbc_session_event(session_data, row['id'], json.loads(row['route']))
+            return json.loads(self.storage.freeze_relay_payload(row['id'], json.dumps(payload, ensure_ascii=False)))
         if row.get('kind') == 'watch_rule':
             rule_event = WatchRuleEvent.model_validate_json(row['event'])
             payload = format_watch_rule_event(rule_event, row['id'], json.loads(row['route']))
